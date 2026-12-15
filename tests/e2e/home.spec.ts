@@ -147,7 +147,7 @@ test("the status run: contributors, agent tasks done, tasks in progress and the 
   const items = run.locator("a.run-item");
   expect(await items.evaluateAll((as) => as.map((a) => [a.querySelector("[data-stat]")?.getAttribute("data-stat"), a.getAttribute("href")]))).toEqual([
     ["contributors", "/people/"],
-    ["agent-tasks-done", "/board/#col-done"],
+    ["agent-tasks-done", "/board/#work-done"],
     ["tasks-in-progress", "/status/live/"],
   ]);
   // The fixture: 8 people, no task done yet, two leases active; its snapshot is from 2026-12-10 12:00 UTC.
@@ -171,14 +171,20 @@ test("the status run's numbers equal the numbers on the pages they link to", asy
   expect(Number(/^(\d+) /.exec(await page.locator("[data-people-count]").innerText())![1])).toBe(contributors);
   await page.goto("/leaderboards/");
   expect(Number(/^(\d+) /.exec(await page.locator("[data-contributors] .section-head p").innerText())![1])).toBe(contributors);
-  // Agent tasks done: the total of the task board's Done column, where the link lands (#col-done: the column's
-  // heading, or the one-line stub of an empty column, as in the fixture).
-  await page.goto("/board/#col-done");
-  await expect(page.locator("#col-done")).toHaveCount(1);
+  // Agent tasks done: the board's "agent tasks done" line, where the link lands (#work-done). It is the Done column's
+  // total (the column, or the one-line stub of an empty column, as in the fixture) plus the misalignment hunt's
+  // cross-checks, which no column holds (owner, 2026-12-15).
+  await page.goto("/board/#work-done");
+  const line = page.locator("#work-done[data-work-done]");
+  await expect(line).toHaveCount(1);
+  const digits = (t: string) => Number(t.replace(/[^\d]/g, ""));
+  expect(digits(await line.locator("[data-work-done-total]").innerText())).toBe(done);
   const doneTotal = page.locator("[data-board] section[data-column='done'] [data-column-total], [data-empty-columns] li[data-column='done'] [data-column-total]");
   await expect(doneTotal).toHaveCount(1);
-  expect(Number(await doneTotal.innerText())).toBe(done);
-  await expect(page.locator("#col-done").locator("xpath=ancestor-or-self::*[@data-column='done']")).toHaveCount(1);
+  const column = digits(await doneTotal.innerText());
+  const checks = digits(/and ([\d,]+) graveyard records? re-checked/.exec(await line.innerText())![1]!);
+  expect(column + checks).toBe(done);
+  expect(await line.innerText()).toContain(`${column.toLocaleString("en-US")} tasks in the Done column below`);
   // Tasks in progress: the active leases of /status/live/.
   await page.goto("/status/live/");
   await expect(page.locator("[data-live-work-headline]")).toHaveText(`${now} active ${now === 1 ? "lease" : "leases"}`);

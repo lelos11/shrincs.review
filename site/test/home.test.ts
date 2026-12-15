@@ -2,7 +2,7 @@
 // (/results.txt) is checked in results-txt.test.ts, which loads the fixture records.
 import { describe, expect, it } from "vitest";
 import type { TaskState } from "@shrincs/checker";
-import { boardColumns } from "../src/lib/board.ts";
+import { boardColumns, crossChecksDone } from "../src/lib/board.ts";
 import { AREAS, HOME_NOTICES_MAX, RESULTS_LINKS, RUN_LINKS, areaName, atlasLink, currentNotices, homeNotices, homeResults, num, resultsLead, roundEndLabel, runTime, statusRun, titleParts, type AcceptedFinding } from "../src/lib/home.ts";
 
 describe("homeResults", () => {
@@ -91,6 +91,7 @@ describe("statusRun", () => {
       people: [1, 2, 3],
       tasks: [task("done"), task("open"), task("done"), task("awaiting-outcome"), task("full"), task("retired")],
       leases: [lease("active"), lease("active"), lease("active"), lease("fulfilled"), lease("released"), lease("expired"), lease("revoked")],
+      crossChecks: 0,
     });
     expect(run).toEqual({ contributors: 3, tasksDone: 2, inProgress: 3 });
   });
@@ -98,18 +99,33 @@ describe("statusRun", () => {
   it("counts the tasks done as the task board's Done column does, not the work handed in but not merged", () => {
     // Work handed in for every slot but not merged yet is "awaiting-outcome", not done.
     const tasks = [task("done"), task("awaiting-outcome"), task("done"), task("open"), task("done")];
-    const run = statusRun({ people: [], tasks, leases: [] });
+    const run = statusRun({ people: [], tasks, leases: [], crossChecks: 0 });
     expect(run.tasksDone).toBe(3);
     expect(run.tasksDone).toBe(boardColumns(tasks).find((c) => c.state === "done")!.total);
   });
 
+  it("adds the cross-checks of the misalignment hunt, which no task holds (owner, 2026-12-15)", () => {
+    const ledger = [
+      { seq: 1, event: "graveyard-mission-check" },
+      { seq: 2, event: "graveyard-mission-check" },
+      { seq: 3, event: "null-result-accepted" },
+      { seq: 4, event: "graveyard-mission-check" },
+      { seq: 5, event: "reversal", reverses: 4 },
+    ];
+    // Three checks, one taken back by the ledger.
+    expect(crossChecksDone(ledger)).toBe(2);
+    expect(crossChecksDone([])).toBe(0);
+    const run = statusRun({ people: [], tasks: [task("done"), task("open")], leases: [], crossChecks: crossChecksDone(ledger) });
+    expect(run.tasksDone).toBe(3);
+  });
+
   it("counts nothing when there is nothing", () => {
-    expect(statusRun({ people: [], tasks: [], leases: [] })).toEqual({ contributors: 0, tasksDone: 0, inProgress: 0 });
+    expect(statusRun({ people: [], tasks: [], leases: [], crossChecks: 0 })).toEqual({ contributors: 0, tasksDone: 0, inProgress: 0 });
   });
 
   it("links each number to the page that shows the same number", () => {
-    // The tasks done open the board at its Done column (the column, or its stub when it is empty, has the id col-done).
-    expect(RUN_LINKS).toEqual({ contributors: "/people/", tasksDone: "/board/#col-done", inProgress: "/status/live/" });
+    // The tasks done open the board at its "agent tasks done" line, which gives the same sum and its parts.
+    expect(RUN_LINKS).toEqual({ contributors: "/people/", tasksDone: "/board/#work-done", inProgress: "/status/live/" });
   });
 
   it("gives the time as hours and minutes in UTC, with the full instant for the time element", () => {

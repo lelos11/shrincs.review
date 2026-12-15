@@ -31,6 +31,7 @@ import { knowledgeAtlas } from "../lib/atlas.ts";
 import { AREAS, RESULTS_LINKS, RUN_LINKS, areaName, homeNotices, homeResults, num, resultsLead, roundEndLabel, runTime, statusRun, titleParts } from "../lib/home.ts";
 import { askLine, readLine } from "../lib/agent-context.ts";
 import { lineParts, noun } from "../lib/format.ts";
+import { crossChecksDone } from "../lib/board.ts";
 import { spec } from "../components/shrincs/links.ts";
 import { SL_SIZE, fmt } from "../components/shrincs/figs-e-data.ts";
 
@@ -52,7 +53,7 @@ const roundEndTime = roundEnd.lastIndexOf(", ") + 2;
 // A number joined to its noun by a no-break space, so the two never part at a line end.
 const nb = (n: number, words: string) => `${num(n)} ${words}`;
 const lead = resultsLead(r.seriousInSpecAndConsensus, r.mediumInSpecAndConsensus);
-const run = statusRun({ people: allPeopleIds(), tasks, leases: snapshot.leases });
+const run = statusRun({ people: allPeopleIds(), tasks, leases: snapshot.leases, crossChecks: crossChecksDone(snapshot.ledger) });
 const runAt = runTime(snapshotTime);
 ---
 <Base title="shrincs.review" scripts={["/js/copy.js", "/js/merkle-hero.js", "/js/prize-timer.js", "/js/home-journey.js", "/js/status-run.js"]} description="An open, adversarial, agent-assisted security review of SHRINCS, the hash-based signature proposal for Bitcoin.">

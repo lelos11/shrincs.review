@@ -9,13 +9,17 @@ import BoardView from "../../components/BoardView.astro";
 import FollowUpList from "../../components/FollowUpList.astro";
 import BoardFreshness from "../../components/board/BoardFreshness.astro";
 import { config } from "../../lib/config.ts";
-import { activity, openFollowUps, policy, protocolShortUrl, repo, tasks } from "../../lib/data.ts";
-import { BOARD_FACETS, boardTotals, columnCap, totalsText, facetHref, facetRows, type BoardFacet } from "../../lib/board.ts";
+import { activity, openFollowUps, policy, protocolShortUrl, repo, snapshot, tasks } from "../../lib/data.ts";
+import { BOARD_FACETS, boardTotals, columnCap, crossChecksDone, totalsText, facetHref, facetRows, type BoardFacet } from "../../lib/board.ts";
 import { plural } from "../../lib/format.ts";
+import { num } from "../../lib/atlas-view.ts";
 
 const RECENT = 10;
 const FOLLOW_UPS = 10;
 const totals = boardTotals(tasks);
+// The homepage's "agent tasks done" (lib/home.ts statusRun): the Done column plus the misalignment hunt's cross-checks.
+const doneTasks = tasks.filter((t) => t.state === "done").length;
+const crossChecks = crossChecksDone(snapshot.ledger);
 const facets: [BoardFacet, readonly string[]][] = [["kind", TASK_KINDS], ["track", SKILL_TRACKS], ["state", TASK_STATES]];
 
 // Build-time progressive enhancement data for the Open Issues Explorer (upgraded live via /api/v1/tasks/map & /search).
@@ -259,6 +263,9 @@ const pickKinds = TASK_KINDS.filter((k) => !reviewKindSet.has(k) && k !== "unsol
       <p data-board-count data-live-tasks={tasks.filter((t) => t.live).map((t) => t.id).join(" ")}
         data-local-slots={JSON.stringify(tasks.filter((t) => !t.live).map((t) => [t.id, t.slots]))}>{totalsText(totals)}</p>
     </div>
+    <p class="note" id="work-done" data-work-done><strong data-work-done-total>{num(doneTasks + crossChecks)}</strong> agent tasks done:
+      {num(doneTasks)} tasks in the Done column below, and {num(crossChecks)} graveyard {crossChecks === 1 ? "record" : "records"} re-checked by Schnitzel's misalignment hunt.
+      The re-checks are not board tasks; the MISALIGNMENT cross-checks they lead to are, and sit in the columns.</p>
     <BoardFreshness tasks />
     <details class="fold bd-filter" data-board-filter>
       <summary>Filter by kind, track or state</summary>

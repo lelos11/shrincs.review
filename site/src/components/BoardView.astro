@@ -85,8 +85,8 @@ const heading = (state: string) => (state.charAt(0).toUpperCase() + state.slice(
       <div class="bd-stubs" data-empty-columns>
         <span class="bd-stubs-label" id="bd-stubs-h">No tasks in</span>
         <ul aria-labelledby="bd-stubs-h">
-          {/* The stub keeps the column's id (col-<state>), so a link to a state's column always lands (the homepage's
-              tasks done open /board/#col-done). */}
+          {/* The stub keeps the column's id (col-<state>), so a link to a state's column, such as
+              /board/#col-done, always lands. */}
           {empty.map((c) => <li class="bd-stub" id={`col-${c.state}`} data-column={c.state} data-empty>{heading(c.state)} <span class="bd-col-n" data-column-total>0</span></li>)}
         </ul>
       </div>

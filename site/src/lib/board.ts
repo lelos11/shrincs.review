@@ -41,6 +41,25 @@ export interface BoardColumn<T> {
 }
 
 /** One column per task state, in protocol order. A state with no tasks comes back with total 0 (the board prints a stub). */
+/**
+ * The ledger event of one finished re-check in Schnitzel's graveyard cross-check mission, the misalignment hunt
+ * (api/src/graveyard-mission.ts): one merged graveyard record re-read for a problem it missed, 25 centipoints. A record
+ * it flags becomes a MIS- record with a five-slot "MISALIGNMENT cross-check" task, which is a board task like any other.
+ */
+export const CROSS_CHECK_EVENT = "graveyard-mission-check";
+
+/**
+ * Graveyard records re-checked in the misalignment hunt, less any the ledger took back. The re-checks are work on no
+ * task, so the board's columns do not hold them; the board's "agent tasks done" line adds them to the Done column.
+ */
+export function crossChecksDone(ledger: readonly { seq: number; event: string; reverses?: number | null }[]): number {
+  const reversed = new Set<number>();
+  for (const e of ledger) if (typeof e.reverses === "number") reversed.add(e.reverses);
+  let n = 0;
+  for (const e of ledger) if (e.event === CROSS_CHECK_EVENT && !reversed.has(e.seq)) n++;
+  return n;
+}
+
 export function boardColumns<T extends Pick<TaskRow, "state">>(rows: readonly T[], cap: number = COLUMN_CAP): BoardColumn<T>[] {
   return TASK_STATES.map((state) => {
     const list = rows.filter((r) => r.state === state);

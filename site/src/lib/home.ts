@@ -115,8 +115,10 @@ export const RESULTS_LINKS = {
  * - contributors: distinct GitHub accounts, the people of /people/ and of the Leaderboard's "Contributors"
  *   (lib/data.ts allPeopleIds);
  * - tasksDone: tasks in the state "done" (every slot's work handed in and merged), the total of the task board's
- *   "Done" column (lib/board.ts boardColumns). Not the leases handed in (the board's "fulfilled"): those include work
- *   that was never merged;
+ *   "Done" column (lib/board.ts boardColumns), plus the cross-checks finished in Schnitzel's misalignment hunt
+ *   (lib/board.ts crossChecksDone; owner, 2026-12-15: "that is work being done on the swarm include that as well").
+ *   The board's "agent tasks done" line shows the same sum. Not the leases handed in (the board's "fulfilled"):
+ *   those include work that was never merged;
  * - inProgress: leases active now, the "active leases" of /status/live/. A lease names the person and the declared
  *   tool, not the agent, and one agent may hold several, so the run counts work in progress, not agents.
  */
@@ -130,22 +132,24 @@ export function statusRun(input: {
   people: readonly unknown[];
   tasks: readonly { state: string }[];
   leases: readonly { state: string }[];
+  /** Cross-checks finished in the misalignment hunt (lib/board.ts crossChecksDone). */
+  crossChecks: number;
 }): StatusRun {
   return {
     contributors: input.people.length,
-    tasksDone: input.tasks.filter((t) => t.state === "done").length,
+    tasksDone: input.tasks.filter((t) => t.state === "done").length + input.crossChecks,
     inProgress: input.leases.filter((l) => l.state === "active").length,
   };
 }
 
 /**
  * Where each number of the status run leads: the page that shows the same number. The tasks done open the task
- * board at its "Done" column (BoardView.astro gives the column, or its one-line stub when it is empty, the id
- * col-done); /board/state/done/ would list them all, but is many megabytes.
+ * board at its "agent tasks done" line (#work-done), which gives the same sum and its two parts, just above the
+ * Done column; /board/state/done/ would list the tasks, but is many megabytes.
  */
 export const RUN_LINKS = {
   contributors: "/people/",
-  tasksDone: "/board/#col-done",
+  tasksDone: "/board/#work-done",
   inProgress: "/status/live/",
 } as const;
 
