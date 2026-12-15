@@ -1,0 +1,70 @@
+id: "bdk-hashcover"
+title: "SatoshiPortal/bdk-hashcover — BullishNode P2MR & SHRINCS Diff Audit"
+status: "active"
+owner: 6456095
+stratum: "auxiliary-apps"
+subject: "third-party"
+
+targets:
+  - pin_key: "ext-bdk-hashcover"
+    repo: "SatoshiPortal/bdk-hashcover"
+    branch: "master"
+    commit: "30a15c6995f0318682f0fbda78baf60ad2d5305c"
+    diff_base: "87b2510e2c053e8e38b5de989623459061f366e4"
+    author_filter: ["BullishNode"]
+    constant_time_claim: false
+    include_paths:
+      - "Cargo.toml"
+      - "README.md"
+      - "SECURITY.md"
+      - "src/"
+      - "tests/"
+      - "crates/shrincs/"
+  - pin_key: "ext-bdk-hashcover-miniscript"
+    repo: "SatoshiPortal/bdk-hashcover"
+    branch: "miniscript"
+    commit: "6db34cb14f8b40e9a9603f52b5036f554a472d39"
+    diff_base: "2a4cdc92"
+    author_filter: ["BullishNode"]
+    constant_time_claim: false
+    include_paths:
+      - "Cargo.toml"
+      - "README.md"
+      - "src/"
+      - "tests/"
+
+cross_reference_pins:
+  - "PIN-R4-net-wallet"
+  - "PIN-R4-net-miniscript"
+  - "PIN-R4-bip"
+  - "PIN-R4-net-node"
+
+seeding:
+  seed_count: 100
+  task_kind: "lead-research"
+  min_tier: "T1"
+  slots: 1
+  priority: 75
+  skill_tracks: ["engineering", "cryptography"]
+  scope_author_maintainer: true
+
+fan_out:
+  enabled: true
+  max_depth: 1
+  per_task_min: 2
+  per_task_max: 2
+  child_priority: 72
+  child_slots: 1
+  child_inline_prompt: true
+  terminal_follow_ups: "forbid"
+  total_task_cap: 300
+  bypass_daily_asker_cap: true
+
+dispatch:
+  max_window_share_pct: 25
+  replenish_auto_source: false
+  bypass_active_window: true
+
+safety:
+  zero_outside_writes: true
+  allow_local_execution: "sandbox-no-net"
