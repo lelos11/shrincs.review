@@ -187,7 +187,15 @@ data "aws_iam_policy_document" "orchestrator" {
     resources = [var.internal_hmac_secret_arn]
   }
   dynamic "statement" {
-    for_each = length(local.key_providers) > 0 ? [1] : []
+    for_each = var.session_secret_arn == null ? [] : [var.session_secret_arn]
+    content {
+      sid       = "SessionCredential"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = [statement.value]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.session_secret_arn == null && length(local.key_providers) > 0 ? [1] : []
     content {
       sid       = "ProviderKeys"
       actions   = ["secretsmanager:GetSecretValue"]
@@ -195,7 +203,7 @@ data "aws_iam_policy_document" "orchestrator" {
     }
   }
   dynamic "statement" {
-    for_each = local.use_bedrock ? [1] : []
+    for_each = var.session_secret_arn == null && local.use_bedrock ? [1] : []
     content {
       sid       = "BedrockOpusInferenceProfileOnly"
       actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:Converse", "bedrock:ConverseStream"]
@@ -208,6 +216,20 @@ resource "aws_iam_role_policy" "orchestrator" {
   name   = "orchestrator"
   role   = aws_iam_role.orchestrator.id
   policy = data.aws_iam_policy_document.orchestrator.json
+
+  lifecycle {
+    precondition {
+      condition = var.session_secret_arn == null || (
+        can(regex("^arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$", var.session_secret_arn)) &&
+        var.session_secret_arn != var.internal_hmac_secret_arn
+      )
+      error_message = "Use a dedicated full session secret ARN in the worker's account and region."
+    }
+    precondition {
+      condition     = !var.research_council_enabled || var.session_secret_arn != null
+      error_message = "Question review requires an orchestrator session secret."
+    }
+  }
 }
 
 # ---------------------------------------------------------------- function
@@ -231,7 +253,7 @@ resource "aws_lambda_function" "orchestrator" {
 
   environment {
     # REQUIRED_ENV of infra/lambdas/orchestrator/config.ts (AWS_REGION is set by Lambda), plus optional settings.
-    variables = {
+    variables = merge({
       ORCHESTRATOR_ENABLED     = var.schedule_enabled ? "true" : "false"
       INTERNAL_HMAC_SECRET_ARN = var.internal_hmac_secret_arn
       CONTENT_REPO             = var.content_repo
@@ -253,10 +275,13 @@ resource "aws_lambda_function" "orchestrator" {
       MAX_EVENT_PASSES_PER_DAY     = tostring(var.max_event_passes_per_day)
       MAX_TOTAL_PASSES_PER_DAY     = tostring(var.max_total_passes_per_day)
       PAUSED                       = var.schedule_enabled ? "false" : "true"
-    }
+      },
+      var.session_secret_arn == null ? {} : { SESSION_SECRET_ARN = var.session_secret_arn },
+      var.research_council_enabled ? { RESEARCH_COUNCIL_ENABLED = "true" } : {}
+    )
   }
 
-  depends_on = [aws_cloudwatch_log_group.orchestrator, aws_iam_role_policy_attachment.vpc_access]
+  depends_on = [aws_cloudwatch_log_group.orchestrator, aws_iam_role_policy_attachment.vpc_access, aws_iam_role_policy.orchestrator]
   tags       = { "shrincs:role" = "orchestrator" }
 }
 

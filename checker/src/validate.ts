@@ -232,6 +232,8 @@ export function compactFrontMatter(kind: RecordKind, raw: unknown): Record<strin
       copy("follow_up_max");
       break;
     case "finding":
+      copy("evidence_receipts");
+      copy("review_round");
       copy("authors");
       copy("claimed_severity");
       copy("finding_type");
@@ -244,6 +246,7 @@ export function compactFrontMatter(kind: RecordKind, raw: unknown): Record<strin
       copy("claim");
       break;
     case "review":
+      copy("evidence_receipts");
       copy("subject");
       copy("review_round");
       copy("verdict");
@@ -451,6 +454,14 @@ export function validateContent(repo: RepoContent, policy: Policy, opts: Validat
   }
   for (const b of repo.findings) {
     for (const d of b.decisions) checkDecisionAuthor(d);
+    for (const rec of [b.finding, ...b.reviews]) {
+      if (!Array.isArray(rec.data.evidence_receipts)) continue;
+      for (const [i, receipt] of rec.data.evidence_receipts.entries()) {
+        if (typeof receipt?.evidence_path === "string" && !b.evidence.includes(receipt.evidence_path)) {
+          issues.push(err(rec.path, "receipt.missing-file", `evidence_receipts[${i}].evidence_path is missing from this finding`));
+        }
+      }
+    }
   }
   // OQ-15 (§3.4.2): high/critical claims by a T1 finder need operator_reviewed: yes. Live API effective tiers
   // (`opts.tiers`) take precedence so computed T2/T3 finders are not blocked (issue 2890); otherwise maintainers are

@@ -11,6 +11,7 @@ import * as Random from "effect/Random";
 import * as Schedule from "effect/Schedule";
 import { CachedSecretStore } from "../lib/aws/secrets.ts";
 import { TaskApiClient } from "../lib/task-api.ts";
+import { SessionProvider, sessionSecretArn } from "../orchestrator/session.ts";
 import { BedrockProvider, type ConverseClient, type ConverseOutput } from "../orchestrator/providers.ts";
 import { handle } from "./handler.ts";
 
@@ -179,10 +180,11 @@ export async function handler(job: AutoReviewJob): Promise<Record<string, unknow
   for (const k of REQUIRED_ENV) if (!process.env[k]) throw new Error(`missing ${k}`);
   const region = process.env.AWS_REGION as string;
   const models = panelModels(process.env, job.model);
-  const { bedrock, api } = getClients(region, process.env.TASK_API_BASE as string, process.env.INTERNAL_HMAC_SECRET_ARN as string);
+  const { bedrock, api, secrets } = getClients(region, process.env.TASK_API_BASE as string, process.env.INTERNAL_HMAC_SECRET_ARN as string);
   const converse: ConverseClient = { converse: async (input) => (await bedrock.send(new ConverseCommand(input))) as ConverseOutput };
+  const sessionArn = sessionSecretArn(process.env.SESSION_SECRET_ARN, process.env.INTERNAL_HMAC_SECRET_ARN as string);
   const panel = models.map((model) => ({
-    provider: new BedrockProvider(converse, model),
+    provider: sessionArn ? new SessionProvider(model, () => secrets.getString(sessionArn), fetch, "review") : new BedrockProvider(converse, model),
     price: PRICES[`bedrock:${model}`],
     ...(MAX_OUTPUT_TOKENS[model] ? { maxOutputTokens: MAX_OUTPUT_TOKENS[model] } : {}),
   }));

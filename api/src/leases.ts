@@ -4,7 +4,7 @@ import { GUARDRAIL_REASON, guardrailHeldTaskIds, heldFromAgent, isGuardrailHeld,
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { FOLLOW_UP_SUBJECT_PREFIX, MAX_SUBAGENTS, buildKnowledgeAtlas, buildLeaseKnowledgeContext, currentRound, deriveFollowUps, envelope, followUpPolicy, newBoundary, similar, tokens, type AgentDeclaration, type DerivedLead, type Envelope, type KnowledgeAtlas, type RepoContent, type SubagentDeclaration } from "@shrincs/checker";
+import { FOLLOW_UP_SUBJECT_PREFIX, MAX_SUBAGENTS, buildKnowledgeAtlas, buildLeaseKnowledgeContext, currentRound, deriveFollowUps, envelope, followUpPolicy, newBoundary, researchMethod, similar, tokens, type AgentDeclaration, type DerivedLead, type Envelope, type KnowledgeAtlas, type RepoContent, type SubagentDeclaration } from "@shrincs/checker";
 
 const followUpByIdCache = new WeakMap<RepoContent, Map<string, DerivedLead>>();
 function derivedFollowUpById(repo: RepoContent): Map<string, DerivedLead> {
@@ -16,15 +16,16 @@ function derivedFollowUpById(repo: RepoContent): Map<string, DerivedLead> {
   return m;
 }
 
-const leaseAtlasCache = new WeakMap<object, { repo: RepoContent; fingerprint: string; atlas: KnowledgeAtlas }>();
-function leaseAtlas(ctx: Ctx): KnowledgeAtlas | null {
+const leaseAtlasCache = new WeakMap<object, { repo: RepoContent; fingerprint: string; atlas: KnowledgeAtlas; builtAt: string }>();
+function leaseAtlas(ctx: Ctx) {
   if (!ctx.repo) return null;
   const fingerprint = designationsFingerprint(ctx);
   const cached = leaseAtlasCache.get(ctx.db as object);
-  if (cached && cached.repo === ctx.repo && cached.fingerprint === fingerprint) return cached.atlas;
-  const atlas = buildKnowledgeAtlas(ctx.repo, { policy: ctx.policy, ctx: deriveCtx(ctx) });
-  leaseAtlasCache.set(ctx.db as object, { repo: ctx.repo, fingerprint, atlas });
-  return atlas;
+  if (cached && cached.repo === ctx.repo && cached.fingerprint === fingerprint) return cached;
+  const atlas = buildKnowledgeAtlas(ctx.repo, { policy: ctx.policy, ctx: memoizedReads(deriveCtx(ctx)) });
+  const snapshot = { repo: ctx.repo, fingerprint, atlas, builtAt: ctx.now().toISOString() };
+  leaseAtlasCache.set(ctx.db as object, snapshot);
+  return snapshot;
 }
 import { Effect, Schema, Struct } from "effect";
 import { SqlClient, SqlError } from "effect/sql";
@@ -43,7 +44,7 @@ import { lintText } from "./lint.ts";
 import {
   effectiveTier, isBadge, isConflicted, limits, newAccountAllowance, personRow, probation, requirePerson, syncException, throughput, type Capability, type PersonRow,
 } from "./people.ts";
-import { LIVE_LEASE_SQL, UNBOUNDED, UNSOLICITED, allSlotCounts, answerOf, answerRecordAuthors, answerRecordLease, answeredDuplicateIndex, answeredOrPendingTaskIds, deriveCtx, hasPendingAnswer, liveState, nextId, questionPickEmbargo, recordReviewHistory, settleAnswered, taskDisplayTitle, taskDuplicateTexts, taskRow, singleAnswerKinds, withheld, withheldSets, type SlotCounts, type TaskRow, type Withheld } from "./tasks.ts";
+import { LIVE_LEASE_SQL, UNBOUNDED, UNSOLICITED, allSlotCounts, answerOf, answerRecordAuthors, answerRecordLease, answeredDuplicateIndex, answeredOrPendingTaskIds, deriveCtx, hasPendingAnswer, liveState, memoizedReads, nextId, questionPickEmbargo, recordReviewHistory, settleAnswered, taskDisplayTitle, taskDuplicateTexts, taskRow, singleAnswerKinds, withheld, withheldSets, type SlotCounts, type TaskRow, type Withheld } from "./tasks.ts";
 import { ApiError, DAY, HOUR, MIN, SEV_RANK, TIER_RANK, addMs, canonical, iso, isStringArray, parseJson, randomToken, sha256 } from "./util.ts";
 import { isSchnitzel } from "./throughput.ts";
 import { BACKLOG_REFUSAL, WINDOW_OBJECT, WINDOW_PROMOTE, isBacklogged, refillWindow, taskWindow } from "./window.ts";
@@ -1848,13 +1849,40 @@ export function notesFor(ctx: Ctx, taskId: string, after: number, boundary: stri
   ).map((n) => ({ seq: n.seq, lease: n.lease, type: n.type, at: n.at, flags: parseJson<string[]>(n.flags, []), content: envelope(n.content, `${n.lease}#note-${n.seq}`, n.author, boundary) }));
 }
 
+/** Newest outcome per closed attempt, even when the task's notes extend beyond the first page. */
+function recentOutcomes(ctx: Ctx, task: TaskRow, boundary: string) {
+  const rows = runSqlRead(ctx.db, Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<{ seq: number; lease: string; state: string; author: number; content: string; at: string; flags: string; total: number }>`
+      SELECT n.seq, n.lease, state, n.author, n.content, n.at, n.flags, COUNT(*) OVER () AS total
+      FROM (
+        SELECT MAX(n.seq) AS seq, l.state FROM notes n JOIN leases l ON l.id = n.lease AND l.task = n.task
+        WHERE n.task = ${task.id} AND n.type = 'outcome' AND l.kind = ${task.kind}
+          AND l.state IN ('released', 'expired', 'fulfilled')
+        GROUP BY n.lease, l.state
+      ) latest JOIN notes n USING (seq) ORDER BY n.seq DESC LIMIT 3`;
+  }));
+  return {
+    total: rows[0]?.total ?? 0,
+    items: rows.map((n) => ({
+      seq: n.seq, lease: n.lease, state: n.state, at: n.at, flags: parseJson<string[]>(n.flags, []),
+      content: envelope(n.content, `${n.lease}#note-${n.seq}`, n.author, boundary),
+    })),
+  };
+}
+
 export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
   const t = taskRow(ctx, l.task) as TaskRow;
   const boundary = newBoundary();
-  const scope: string | Envelope = t.scope_by_maintainer ? t.scope : envelope(t.scope, t.id, null, boundary);
+  const targets = parseJson<string[]>(t.targets, []);
+  const independent = needsReviewId(ctx.policy, t.kind);
+  const sid = t.subject?.split("#")[0] ?? (independent ? targets[0] : undefined);
+  // The dispatch suffix, generated title and scope would otherwise disclose why a new review was requested.
+  const routedReview = independent && t.synthetic === 1 && t.scope_by_maintainer === 1 && !!sid && t.subject?.includes("#");
+  const scope: string | Envelope = routedReview ? `Assigned ${t.kind} of ${sid}. Follow protocol/templates/${t.kind}.md.`
+    : t.scope_by_maintainer ? t.scope : envelope(t.scope, t.id, null, boundary);
   const subject: Record<string, unknown> = {};
-  if (t.subject && ctx.repo) {
-    const sid = t.subject.split("#")[0] as string;
+  if (sid && ctx.repo) {
     const bundle = ctx.repo.findings.find((f) => f.finding.data.id === sid);
     if (bundle) {
       const f = bundle.finding.data;
@@ -1899,9 +1927,8 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
       }
     }
   }
-  if (t.subject) {
+  if (sid) {
     // ADR 0025: implementer context on the subject, enveloped and labelled; the review must acknowledge each entry.
-    const sid = t.subject.split("#")[0] as string;
     subject.implementer_context = runSqlRead(
       ctx.db,
       Effect.gen(function* () {
@@ -1909,7 +1936,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
         return yield* sql<{ id: string; category: string; version: number; supersedes: string | null; author: number; body: string; link: string | null; at: string }>`SELECT * FROM implementer_entries WHERE subject = ${sid} AND kind = 'context' ORDER BY at, id`;
       }),
     ).map((e) => ({ id: e.id, label: "Implementer", category: e.category, version: e.version, supersedes: e.supersedes, link: e.link, at: e.at, body: envelope(e.body, e.id, e.author, boundary) }));
-    if (t.subject.endsWith("#question") || t.subject.endsWith("#focus")) {
+    if (!independent && (t.subject?.endsWith("#question") || t.subject?.endsWith("#focus"))) {
       const qEntry = runSqlRead(
         ctx.db,
         Effect.gen(function* () {
@@ -1929,7 +1956,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
           ...(qEntry.why ? { why: envelope(qEntry.why, qEntry.id, qEntry.author, boundary) } : {}),
         };
       }
-    } else if (t.subject.startsWith(FOLLOW_UP_SUBJECT_PREFIX) && ctx.repo) {
+    } else if (!independent && ctx.repo && t.subject?.startsWith(FOLLOW_UP_SUBJECT_PREFIX)) {
       const fu = derivedFollowUpById(ctx.repo).get(t.subject);
       if (fu) {
         const author = fu.credited[0] ?? null;
@@ -1954,22 +1981,11 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
       return yield* sql<{ id: string }>`SELECT id FROM lease_ids WHERE lease = ${l.id} ORDER BY id`;
     }),
   ).map((r) => r.id);
-  const targets = parseJson<string[]>(t.targets, []);
   const pins = parseJson<string[]>(t.pins, []);
-  const atlas = leaseAtlas(ctx);
-  const knowledge_context = atlas
-    ? buildLeaseKnowledgeContext(atlas, { taskId: t.id, targets, pins, subject: t.subject, siteOrigin: ctx.config.siteOrigin }, boundary)
-    : {
-        atlas_url: `${ctx.config.siteOrigin}/atlas/`,
-        mcp_endpoint: `${ctx.config.siteOrigin}/api/v1/mcp`,
-        guidance:
-          "Consult the Knowledge Web before and during your analysis: inspect prior specification discrepancies, verified null-result invariants, and follow-up lineage on your targets via MCP (topic_synthesis, context_pack, lineage_tree, duplicate_check) or /atlas/ so you build on established work and avoid duplicates.",
-        recommended_mcp_calls: [
-          ...(targets[0] ? [{ tool: "context_pack", args: { target: targets[0] } }] : []),
-          { tool: "atlas_map", args: {} },
-          { tool: "lineage_tree", args: { id: targets[0] ?? t.id } },
-        ],
-      };
+  const snapshot = leaseAtlas(ctx);
+  const knowledge_context = buildLeaseKnowledgeContext(snapshot?.atlas ?? null, {
+    taskId: t.id, targets, pins, subject: t.subject, siteOrigin: ctx.config.siteOrigin, independent, builtAt: snapshot?.builtAt,
+  }, boundary);
   const hasFollowUpContract =
     t.campaign !== null ||
     t.max_follow_up_depth !== null ||
@@ -1996,7 +2012,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
     task: {
       id: t.id,
       kind: t.kind,
-      title: t.scope_by_maintainer ? taskDisplayTitle(t) : envelope(t.title, t.id, null, boundary),
+      title: routedReview ? `Review ${sid} (round ${t.subject_round ?? 1})` : t.scope_by_maintainer ? taskDisplayTitle(t) : envelope(t.title, t.id, null, boundary),
       scope,
       scope_trusted: t.scope_by_maintainer === 1,
       targets,
@@ -2005,7 +2021,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
       deliverable: t.deliverable,
       template: `protocol/templates/${t.kind}.md`,
       skill_track: t.skill_track,
-      subject: t.subject,
+      subject: independent ? sid ?? null : t.subject,
       ...(t.subject_round !== null ? { review_round: t.subject_round } : {}),
       ...(t.campaign ? { campaign: t.campaign } : {}),
       ...(t.parent_task ? { parent_task: t.parent_task } : {}),
@@ -2013,9 +2029,11 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
     },
     subject,
     knowledge_context,
+    research_method: researchMethod(t.kind, targets),
+    ...(!independent ? { recent_outcomes: recentOutcomes(ctx, t, boundary) } : {}),
     reserved_ids: reserved,
     heartbeat: { interval_minutes: ctx.policy.leases.heartbeat_interval_minutes, min_interval_minutes: ctx.policy.leases.heartbeat_min_interval_minutes },
-    notes: notesFor(ctx, t.id, 0, boundary),
+    notes: independent ? [] : notesFor(ctx, t.id, 0, boundary),
   };
 }
 
@@ -2071,8 +2089,9 @@ export function heartbeat(ctx: Ctx, person: number, id: string, body: Record<str
     const boundary = newBoundary();
     const cursor = typeof body.cursor === "number" ? body.cursor : 0;
     const seq = typeof body.seq === "number" ? body.seq : null;
-    const notes = notesFor(ctx, l.task, cursor, boundary).filter((n) => n.lease !== l.id);
-    const nextCursor = runSqlRead(
+    const independent = needsReviewId(ctx.policy, t.kind);
+    const notes = independent ? [] : notesFor(ctx, l.task, cursor, boundary).filter((n) => n.lease !== l.id);
+    const nextCursor = independent ? cursor : runSqlRead(
       ctx.db,
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;

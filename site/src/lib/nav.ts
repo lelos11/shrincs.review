@@ -31,6 +31,7 @@ const SECTION_OF: Readonly<Record<string, NavId>> = {
   findings: "findings",
   atlas: "atlas",
   questions: "findings",
+  whiteboard: "atlas",
   leads: "findings",
   graveyard: "findings",
   board: "board",

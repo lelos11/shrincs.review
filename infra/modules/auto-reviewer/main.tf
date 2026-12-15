@@ -72,11 +72,22 @@ data "aws_iam_policy_document" "auto_reviewer" {
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [var.internal_hmac_secret_arn]
   }
-  # Converse is authorised by bedrock:InvokeModel. No streaming, no other model, no tools.
-  statement {
-    sid       = "BedrockReviewPanelOnly"
-    actions   = ["bedrock:InvokeModel"]
-    resources = local.bedrock_resources
+  dynamic "statement" {
+    for_each = var.session_secret_arn == null ? [] : [var.session_secret_arn]
+    content {
+      sid       = "SessionCredential"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = [statement.value]
+    }
+  }
+  # Keep the same priced model IDs with either transport. Only direct calls require model access.
+  dynamic "statement" {
+    for_each = var.session_secret_arn == null ? [1] : []
+    content {
+      sid       = "BedrockReviewPanelOnly"
+      actions   = ["bedrock:InvokeModel"]
+      resources = local.bedrock_resources
+    }
   }
 }
 
@@ -84,6 +95,16 @@ resource "aws_iam_role_policy" "auto_reviewer" {
   name   = "auto-reviewer"
   role   = aws_iam_role.auto_reviewer.id
   policy = data.aws_iam_policy_document.auto_reviewer.json
+
+  lifecycle {
+    precondition {
+      condition = var.session_secret_arn == null || (
+        can(regex("^arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$", var.session_secret_arn)) &&
+        var.session_secret_arn != var.internal_hmac_secret_arn
+      )
+      error_message = "Use a dedicated full session secret ARN in the worker's account and region."
+    }
+  }
 }
 
 # ---------------------------------------------------------------- function
@@ -103,12 +124,12 @@ resource "aws_lambda_function" "auto_reviewer" {
 
   environment {
     # REQUIRED_ENV of infra/lambdas/auto-reviewer/main.ts (AWS_REGION is set by Lambda), plus the review panel.
-    variables = {
+    variables = merge({
       TASK_API_BASE            = var.task_api_base
       INTERNAL_HMAC_SECRET_ARN = var.internal_hmac_secret_arn
       AUTO_REVIEW_MODELS       = join(",", var.bedrock_model_ids)
       AUTO_REVIEW              = var.enabled ? "1" : "0"
-    }
+    }, var.session_secret_arn == null ? {} : { SESSION_SECRET_ARN = var.session_secret_arn })
   }
 
   depends_on = [aws_cloudwatch_log_group.auto_reviewer, aws_iam_role_policy.auto_reviewer]

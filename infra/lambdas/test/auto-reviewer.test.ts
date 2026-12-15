@@ -257,7 +257,7 @@ describe("cheapest-first review panel", () => {
     // Range 50-60 had 1 contradicts vs 1 supports -> tie breaks conservatively to contradicts.
     expect((ev.result as { citations: { path: string; lines?: string; check: string }[] }).citations).toEqual([
       { pin: "PIN-1", path: "a.ts", lines: "10-20", check: "supports" },
-      { pin: "PIN-1", path: "a.ts", lines: "50-60", check: "contradicts" },
+      { pin: "PIN-1", path: "a.ts", lines: "50-60", check: "contradicts", panel_counts: { supports: 1, contradicts: 1, "not-found": 0 } },
       { pin: "PIN-1", path: "b.ts", lines: "5-15", check: "supports" },
     ]);
   });

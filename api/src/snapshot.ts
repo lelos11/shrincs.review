@@ -17,6 +17,7 @@ import { readLedgerEntries } from "./ledger-reads.ts";
 import { publicPerson, type PersonRow } from "./people.ts";
 import { ANSWERED_RETIRED, ANSWER_REVERTED, ESCALATION_SUFFIX, FOLLOW_UP_RESTORED, ROUND_SUPERSEDED, readTaskSummaries, bumpCounter, closedEscalations, importRepo, repairTaskCounters, requireFinalAutoReview } from "./tasks.ts";
 import { FOCUS_SUFFIX, QUESTION_OP, QUESTION_SUFFIX, restoreAskTask, restoreSecondLook, snapshotSection } from "./implementers.ts";
+import { readResearchBoard } from "./research.ts";
 import { QUEUE_OP, REVIEW_OP, questionViews } from "./questions.ts";
 import { DIGEST_SUFFIX, SOURCING_CLOSE_REASONS, SOURCING_SUFFIX, restoreDigestTask, restoreSourcingTask } from "./replenish.ts";
 import { MISALIGNMENT_SUFFIX, replayGraveyardMissionAudit, restoreMisalignmentTask } from "./graveyard-mission.ts";
@@ -257,6 +258,7 @@ export const readSnapshot = Effect.fn("Snapshot.read")(function* (source: Ctx, a
     implementer: snapshotSection(ctx) as unknown as ApiSnapshot["implementer"],
     designations: allDesignations(ctx) as unknown as ApiSnapshot["designations"],
     questions: questionViews(ctx),
+    research: yield* readResearchBoard(ctx),
     guardrails: guardrailStats(ctx),
   } satisfies ApiSnapshot;
 }, Effect.provideService(Scheduler.PreventSchedulerYield, true));

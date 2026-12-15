@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isEnvelope } from "@shrincs/checker";
 import { Effect } from "effect";
+import { decisionRec, reviewRec } from "../../checker/test/fixtures.ts";
 import { all, run } from "../src/db.ts";
 import { corpus } from "../src/mcp/corpus.ts";
 import { TOOLS } from "../src/mcp/tools.ts";
@@ -300,6 +301,50 @@ describe("MCP tools on the real repo", () => {
       });
     }
     expect(checked).toBeGreaterThan(100);
+  });
+});
+
+describe("Independent review context", () => {
+  it("keeps peer conclusions and their effects out of the prompt and every suggested view until comparison", async () => {
+    const env = makeEnv();
+    const id = "FND-000001";
+    const repo = structuredClone(env.ctx.repo!);
+    const finding = repo.findings.find((f) => f.finding.data.id === id)!;
+    finding.reviews.push(reviewRec(id, 7654, "valid-narrower", "critical", {
+      title: "PEER-TITLE", summary: "PEER-SUMMARY", narrower_claim: "PEER-SCOPE", reproduction: "reproduced",
+    }));
+    finding.decisions.push(decisionRec(id, { title: "PEER-DECISION", reason: "PEER-REASON", outcome: "accepted", verified_severity: "critical" }));
+    env.ctx.repo = repo;
+    run(env.ctx.db, `INSERT INTO implementer_entries (id, kind, subject, author, version, body, at) VALUES
+      ('CTX-000001', 'context', 'FND-000001', 2234, 1, 'Original context', '2026-12-10T00:00:00Z'),
+      ('ASK-000012', 'second-look', 'FND-000001', 2234, 1, 'PEER-SECOND-LOOK', '2026-12-10T00:00:01Z')`);
+    const hidden = /PEER-|REV-\d|DEC-\d|verified_severity|critical|evidence_summary|risk_score|prior_reviews|reproduced|approved|accepted/;
+    const prompt = (await rpcRaw(env, "prompts/get", { name: "review-finding", arguments: { finding_id: id } })).json.result;
+    expect(JSON.stringify(prompt)).toContain("Original context");
+    expect(JSON.stringify(prompt)).not.toMatch(hidden);
+    for (const tool of ["context_pack", "topic_synthesis", "lineage_tree", "graph_neighbors"]) {
+      const args = tool === "context_pack" || tool === "topic_synthesis" ? { target: id } : { id };
+      const result = await call(env, tool, { ...args, review_subject: id });
+      expect(result.data).toMatchObject({ view: "independent", comparison: { tool: "context_pack", args: { target: id } } });
+      expect(result.raw).not.toMatch(hidden);
+      if (tool === "context_pack") expect(result.data?.subject).toMatchObject({
+        claim: { _untrusted: true }, implementer_context: [{ label: "Implementer", body: { _untrusted: true } }],
+      });
+    }
+    expect((await call(env, "context_pack", { target: "SPC-state", review_subject: id })).error?.code).toBe(-32602);
+    expect((await call(env, "context_pack", { target: id, review_subject: id, question: "PEER-TITLE" })).error?.code).toBe(-32602);
+    const comparison = await call(env, "context_pack", { target: id });
+    expect(comparison.raw).toContain("PEER-TITLE");
+    expect(comparison.raw).toContain("PEER-DECISION");
+    expect(comparison.data).toMatchObject({ prior_reviews: { total: 2 }, snapshot: { baseline: "R0" } });
+  });
+
+  it("distinguishes unavailable records from an empty bounded search", async () => {
+    const env = makeEnv();
+    const query = { question: "unmatchedfixturephrase" };
+    expect((await call(env, "context_pack", query)).data).toMatchObject({ availability: "available", matched_total: 0 });
+    env.ctx.repo = null;
+    expect((await call(env, "context_pack", query)).data).toMatchObject({ availability: "unavailable", snapshot: null });
   });
 });
 

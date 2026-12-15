@@ -121,7 +121,7 @@ export async function handle(job: AutoReviewJob, deps: AutoReviewerDeps): Promis
     const maxTokens = m.maxOutputTokens ?? deps.maxOutputTokens ?? defaultMaxTokens;
     const infer = Effect.fnUntraced(function* (attempt: 1 | 2) {
       const req: ModelRequest = { system: AUTO_REVIEW_SYSTEM, user: attempt === 1 ? user : user + RETRY_NOTE, maxTokens };
-      const worst = worstCaseMicros(req, price, deps.overheadTokens ?? 2000);
+      const worst = worstCaseMicros(req, price, deps.overheadTokens ?? 2000, provider);
       if (spent + inFlight + worst > job.budget_micros) {
         return yield* Effect.fail(`budget: call worst case ${worst} µUSD exceeds the item's remaining ${job.budget_micros - spent - inFlight} µUSD`);
       }
@@ -138,7 +138,9 @@ export async function handle(job: AutoReviewJob, deps: AutoReviewerDeps): Promis
         },
       });
       inFlight -= worst;
-      spent += res.usage ? actualMicros(res.usage, price) : worst;
+      const actual = Math.max(res.costMicros ?? 0, res.usage ? actualMicros(res.usage, price) : worst);
+      spent += actual;
+      if (provider.name === "session" && actual > worst) return yield* Effect.fail("session cost exceeded reservation");
       const parsed = parseAutoReviewOutput(res.text, job.kind, job.citations);
       if (!parsed.ok) log(JSON.stringify({ msg: "auto-review.invalid-output", job: job.job_id, model: provider.model, attempt, error: parsed.error, stop: res.stopReason }));
       return parsed;
@@ -194,7 +196,10 @@ export async function handle(job: AutoReviewJob, deps: AutoReviewerDeps): Promis
       citations: output.citations.map((c) => {
         const match = excerpts.find((e) => e.pin === c.pin && e.path === c.path && (e.lines ?? "") === (c.lines ?? ""))
           ?? excerpts.find((e) => e.pin === c.pin && e.path === c.path);
-        return match?.found === false ? { ...c, check: "not-found" as const } : c;
+        if (match?.found !== false) return c;
+        const missing = { ...c, check: "not-found" as const };
+        delete missing.panel_counts;
+        return missing;
       }),
     };
     return { ok: true, result, input_citations: job.citations, attempts: calls };

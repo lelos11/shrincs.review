@@ -9,13 +9,19 @@ import { config } from "../../lib/config.ts";
 import { plural } from "../../lib/format.ts";
 import { humanize } from "../../lib/limits.ts";
 
-const runs = [...snapshot.orchestrator_runs].sort((a, b) => b.at.localeCompare(a.at));
+const prBase = `https://github.com/${config.contentRepo}/pull/`;
+const runs = [...snapshot.orchestrator_runs].sort((a, b) => b.at.localeCompare(a.at)).map((run) => {
+  const opened = run.dry_run ? [] : run.prs.flatMap((raw) => {
+    const n = raw.startsWith(prBase) ? raw.slice(prBase.length) : raw.startsWith("#") ? raw.slice(1) : "";
+    return /^[1-9]\d*$/.test(n) ? [prBase + n] : [];
+  });
+  return { ...run, prs: [...new Set(opened)], plans: run.prs.filter((p) => p.startsWith("planned:")) };
+});
 const month = snapshot.generated_at.slice(0, 7);
 const monthSpend = runs.filter((r) => r.at.startsWith(month)).reduce((s, r) => s + r.spend_usd, 0);
 const cap = snapshot.status.budget.llm_cap_usd;
 const prs = [...new Set(runs.flatMap((r) => r.prs))];
 const prSearch = `https://github.com/${config.contentRepo}/pulls?q=${encodeURIComponent("is:pr label:kind:orchestrator")}`;
-const isHttps = (u: string) => u.startsWith("https://github.com/");
 const usd = (v: number) => `$${v.toFixed(2)}`;
 ---
 <Base title="Orchestrator" description="What the project's own agent did in each run, what the policy check dropped, and what it spent.">
@@ -27,6 +33,7 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
       requests that a human or a second, independent reviewer must approve; it never approves its own work, never reviews and never
       changes a finding's state. Each proposed action is checked against written policy by non-LLM code before it runs, and each has a
       recorded inverse.</p>
+    <p class="note">See the <a href="/whiteboard/">research whiteboard</a> for questions, council perspectives and blockers.</p>
     <SnapshotNote />
   </header>
 
@@ -39,7 +46,7 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
 
   <section class="section" aria-labelledby="prs-h">
     <h2 id="prs-h">Pull requests</h2>
-    <p data-pr-count><strong>{plural(prs.length, "pull request")}</strong> opened by the runs in this snapshot, counted as distinct links in the run reports.
+    <p data-pr-count><strong>{plural(prs.length, "pull request")}</strong> opened by the runs in this snapshot, counted once per pull request. Plans are shown separately.
       Open and decided ones, with their approval state, are listed on <a href={prSearch}>GitHub</a>. The approval rate is not part of the snapshot yet.</p>
   </section>
 
@@ -52,11 +59,14 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
           <li class="panel panel-pad" id={r.id} data-run={r.id}>
             <h3><span class="mono verbatim">{r.id}</span></h3>
             <p class="pi-record-head"><Time iso={r.at} /> · spent {usd(r.spend_usd)} · inputs: {Object.entries(r.inputs).map(([k, v]) => `${humanize(k).toLowerCase()} ${v}`).join(", ") || "none"}</p>
+            {r.dry_run && <p>Dry run. No changes executed.</p>}
+            {r.council && <p>Research council · {r.council.assessments.map((a) => a.role + " " + (a.selection ? a.selection.task + " (" + humanize(a.selection.reason) + ")" : "unavailable")).join(" · ")}</p>}
             <h4>{plural(r.actions.length, "action")}</h4>
-            {r.actions.length > 0 && <ul>{r.actions.map((a) => <li><code>{a.type}</code> on <Ref id={a.object} />; inverse: <code>{a.inverse}</code></li>)}</ul>}
+            {r.actions.length > 0 && <ul>{r.actions.map((a) => <li>{a.status && <strong>{humanize(a.status)} · </strong>}<code>{a.type}</code> on <Ref id={a.object} /> · inverse <code>{a.inverse}</code></li>)}</ul>}
             <h4>{plural(r.dropped.length, "action")} dropped by the policy check</h4>
             {r.dropped.length > 0 && <ul>{r.dropped.map((d) => <li><code>{d.type}</code>: {d.reason}</li>)}</ul>}
-            {r.prs.length > 0 && <><h4>{plural(r.prs.length, "pull request")}</h4><ul class="pi-links">{r.prs.map((p) => <li>{isHttps(p) ? <a href={p}>{p.slice("https://github.com/".length)}</a> : <span class="mono">{p}</span>}</li>)}</ul></>}
+            {r.plans.length > 0 && <p>Planned branches · {r.plans.map((p) => p.slice("planned:".length)).join(", ")}</p>}
+            {r.prs.length > 0 && <><h4>{plural(r.prs.length, "pull request")}</h4><ul class="pi-links">{r.prs.map((p) => <li><a href={p}>{p.slice("https://github.com/".length)}</a></li>)}</ul></>}
           </li>
         ))}
       </ol>

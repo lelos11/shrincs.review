@@ -14,6 +14,7 @@ import {
 import { blobUrl } from "./config.ts";
 import {
   askedQuestions,
+  deriveCtx,
   findings,
   followUps,
   nodeIndex,
@@ -35,6 +36,7 @@ const liveTaskStates = new Map<string, string>(tasks.map((t) => [t.id, t.state])
 
 export const knowledgeAtlas: KnowledgeAtlas = buildKnowledgeAtlas(repo, {
   policy,
+  ctx: deriveCtx,
   outcomes: [...outcomes.values()],
   nodeStatuses,
   followUps,

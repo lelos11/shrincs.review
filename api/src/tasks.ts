@@ -2390,10 +2390,14 @@ function backlogFilter(ctx: Ctx, includeBacklog: boolean) {
 }
 
 /** Detail uses the same projection with an indexed predicate on each of the four reads. */
-export const readTaskCatalog = Effect.fn("Tasks.catalog")(function* (ctx: Ctx, id?: string, mode: "strict" | "public" = "strict", includeBacklog = true) {
+export const readTaskCatalog = Effect.fn("Tasks.catalog")(function* (ctx: Ctx, id?: string, mode: "strict" | "public" = "strict", includeBacklog = true, researchBlockers?: readonly string[]) {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql`SELECT ${sql.literal(catalogColumns)} FROM tasks
-    ${id === undefined ? sql.literal(backlogFilter(ctx, includeBacklog)) : sql`WHERE id = ${id}`} ORDER BY id`;
+  // Bound scheduled reads to the active question window and tasks with repeated blockers.
+  const filter = researchBlockers !== undefined
+    ? sql`WHERE base_state = 'open' AND (${taskWindow(ctx).enabled ? 1 : 0} = 0 OR backlog = 0)
+        AND (kind = 'lead-research' OR id IN (SELECT value FROM json_each(${JSON.stringify(researchBlockers)})))`
+    : id === undefined ? sql.literal(backlogFilter(ctx, includeBacklog)) : sql`WHERE id = ${id}`;
+  const rows = yield* sql`SELECT ${sql.literal(catalogColumns)} FROM tasks ${filter} ORDER BY id`;
   const tasks = yield* (mode === "public" ? decodePublicCatalog : decodeCatalog)(rows);
   if (!tasks.length) return [];
   const occupancy = yield* readOccupancy(iso(ctx.now()), id);

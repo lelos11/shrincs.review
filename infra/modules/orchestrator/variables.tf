@@ -151,6 +151,18 @@ variable "internal_hmac_secret_arn" {
   type        = string
 }
 
+variable "session_secret_arn" {
+  description = "Optional full ARN of the orchestrator's session server credential. Null keeps direct model calls."
+  type        = string
+  default     = null
+}
+
+variable "research_council_enabled" {
+  description = "Run the advisory question review in isolated server sessions."
+  type        = bool
+  default     = false
+}
+
 variable "monthly_cap_usd" {
   description = "Monthly LLM cap enforced in code by the budget ledger (ORCHESTRATOR_MONTHLY_CAP_USD, ADR 5040). Root variable llm_monthly_cap_usd."
   type        = number

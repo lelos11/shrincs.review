@@ -528,34 +528,56 @@ export function deriveNodeStatus(
   supersededBy: string[] = [],
   decisions: RecordFile<DecisionFrontMatter>[] = [],
 ): NodeStatus {
-  if (node.data.deprecated || supersededBy.length > 0 || isAmnestyPromotedGraveyard(node)) return "deprecated";
-  const dec = nodeDecisionOutcome(String(node.data.id), decisions);
-  if (dec) return dec.status;
-  const autoNull = isAutoAcceptedNullResult(node, ctx);
+  return deriveNodeAssessment(node, reviews, ctx, supersededBy, decisions).status;
+}
+
+export interface NodeAssessment {
+  status: NodeStatus;
+  basis: "maintainer" | "designation" | "reviews" | "merge" | "none";
+  counted_reviews: number;
+  disputed: boolean;
+}
+
+/** Preserve how status was reached. A null result merged without review is an author report. */
+export function deriveNodeAssessment(
+  node: RecordFile<CommonFrontMatter>,
+  reviews: RecordFile<ReviewFrontMatter>[],
+  ctx: DeriveContext,
+  supersededBy: string[] = [],
+  decisions: RecordFile<DecisionFrontMatter>[] = [],
+): NodeAssessment {
   const mine = reviews.filter((r) => r.data.subject === node.data.id);
+  const round = mine.length ? Math.max(...mine.map((r) => r.data.review_round ?? 1)) : 1;
+  const t = mine.length ? tally(classifyReviews(node.data.id, node.data.authors ?? [], mine, round, ctx)) : undefined;
+  const disputed = !!t && (t.R.length > 0 || t.counted.some((r) => r.verdict === "duplicate-of"));
+  const result = (status: NodeStatus, basis: NodeAssessment["basis"]): NodeAssessment =>
+    ({ status, basis, counted_reviews: t?.total ?? 0, disputed });
+  if (node.data.deprecated || supersededBy.length > 0 || isAmnestyPromotedGraveyard(node)) return result("deprecated", "none");
+  const dec = nodeDecisionOutcome(String(node.data.id), decisions);
+  if (dec) return result(dec.status, "maintainer");
+  const autoNull = isAutoAcceptedNullResult(node, ctx);
   const des = ctx.designation?.(String(node.data.id));
-  if (mine.length === 0 && !des) return autoNull ? "accepted" : "draft";
-  if (mine.length === 0 && des) return designationNodeStatus(des) ?? (autoNull ? "accepted" : "draft");
-  const round = Math.max(...mine.map((r) => r.data.review_round ?? 1));
-  const t = tally(classifyReviews(node.data.id, node.data.authors ?? [], mine, round, ctx));
+  const dn = des ? designationNodeStatus(des) : null;
+  if (!t) {
+    if (dn) return result(dn, "designation");
+    return autoNull ? result("accepted", "merge") : result("draft", "none");
+  }
   const need = ctx.policy.quorum.curated_node;
   const accepted = t.S.length >= need.accept_supporting && (node.data.type !== "explainer" || Number(ctx.policy.quorum.deliverables.explainer_badge_approvals ?? 1) === 0 || t.S.some((r) => r.human_badge));
   const rejected = t.R.length >= need.reject_refuting;
   // ADR 0035: the designation counts as the accepting or rejecting review; counted reviews that reach the other
   // threshold within the appeal window overturn it.
-  const dn = des ? designationNodeStatus(des) : null;
   if (des && dn && !accepted && !rejected) {
     const windowEnd = new Date(Date.parse(des.at) + Number(ctx.policy.quorum.appeal_window_days ?? 14) * DAY_MS).toISOString().slice(0, 10);
     const inWin = tally(classifyReviews(node.data.id, node.data.authors ?? [], mine.filter((r) => String(r.data.created ?? "").slice(0, 10) <= windowEnd), round, ctx));
-    if (dn === "accepted" && inWin.R.length >= need.reject_refuting) return "rejected";
-    if (dn === "rejected" && inWin.S.length >= need.accept_supporting) return "accepted";
-    return dn;
+    if (dn === "accepted" && inWin.R.length >= need.reject_refuting) return result("rejected", "reviews");
+    if (dn === "rejected" && inWin.S.length >= need.accept_supporting) return result("accepted", "reviews");
+    return result(dn, "designation");
   }
-  if (rejected && !accepted) return "rejected";
-  if (accepted && !rejected) return "accepted";
-  const disputed = t.R.length > 0 || t.counted.some((r) => r.verdict === "duplicate-of");
-  if (autoNull && !rejected && !disputed && dn !== "rejected") return "accepted";
-  return "draft"; // ADR-1002: both thresholds met → stays draft for a maintainer decision.
+  if (rejected && !accepted) return result("rejected", "reviews");
+  if (accepted && !rejected) return result("accepted", "reviews");
+  if (autoNull && !rejected && !disputed && dn !== "rejected") return result("accepted", "merge");
+  return result("draft", "none"); // Both thresholds met → stays draft for a maintainer decision.
 }
 
 /**
@@ -789,10 +811,7 @@ export function supersessions(repo: RepoContent, ctx?: DeriveContext): Map<strin
   return m;
 }
 
-/** Run the whole rule over a repo: every finding outcome, node status and graveyard entry (REQ-5101). */
-export function deriveAll(repo: RepoContent, ctx: DeriveContext, releasedLeases: ReleasedLease[] = []): DerivedAll {
-  const findings = repo.findings.map((b) => deriveFinding(b, ctx));
-  const sup = supersessions(repo, ctx);
+export function indexNodeRecords(repo: Pick<RepoContent, "reviews" | "decisions">) {
   const reviewsBySubject = new Map<string, RecordFile<ReviewFrontMatter>[]>();
   for (const r of repo.reviews) {
     const list = reviewsBySubject.get(r.data.subject);
@@ -805,6 +824,14 @@ export function deriveAll(repo: RepoContent, ctx: DeriveContext, releasedLeases:
     if (list) list.push(d);
     else decisionsBySubject.set(d.data.subject, [d]);
   }
+  return { reviewsBySubject, decisionsBySubject };
+}
+
+/** Run the whole rule over a repo: every finding outcome, node status and graveyard entry (REQ-5101). */
+export function deriveAll(repo: RepoContent, ctx: DeriveContext, releasedLeases: ReleasedLease[] = []): DerivedAll {
+  const findings = repo.findings.map((b) => deriveFinding(b, ctx));
+  const sup = supersessions(repo, ctx);
+  const { reviewsBySubject, decisionsBySubject } = indexNodeRecords(repo);
   const nodes: Record<string, NodeStatus> = {};
   for (const n of [...repo.nodes, ...repo.graveyard] as RecordFile<CommonFrontMatter>[]) {
     const id = n.data.id;

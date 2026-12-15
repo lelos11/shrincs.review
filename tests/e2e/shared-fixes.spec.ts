@@ -58,7 +58,9 @@ test("blocks narrower than the container share one width on the record and grave
   await page.setViewportSize({ width: 1440, height: 900 });
   const BLOCKS: [route: string, selector: string][] = [
     ["/graveyard/", ".table-scroll.table-narrow"],
-    ["/findings/FND-000001/", ".record .kv"],
+    // The first .kv is in the folded glossary and can have zero width. Measure the visible record sections.
+    ["/findings/FND-000001/", '.record [aria-labelledby="credit-h"] > .kv'],
+    ["/findings/FND-000001/", ".record [data-review-evidence] > .kv"],
     ["/findings/FND-000001/", ".record .review-list"],
     ["/node/TASK-000001/", ".record .kv"],
   ];

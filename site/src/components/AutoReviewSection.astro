@@ -9,6 +9,7 @@ import UntrustedText from "./UntrustedText.astro";
 import Ref from "./Ref.astro";
 import Time from "./Time.astro";
 import type { SiteDesignation } from "../lib/data.ts";
+import { citationPanelCounts } from "@shrincs/checker";
 
 interface Props { id: string; d: SiteDesignation; overturned?: boolean }
 const { id, d, overturned = false } = Astro.props;
@@ -26,6 +27,11 @@ const conf = typeof d.confidence === "number" && Number.isFinite(d.confidence) ?
 // The state is always in the text of the tag; a state that is not final is also marked by a dashed outline.
 const tagCls = state === "decided" ? "tag-state" : "tag-warn tag-pending";
 const isDup = typeof d.duplicate_of === "string" && /^[A-Z]+-[A-Za-z0-9-]+$/.test(d.duplicate_of);
+const panelSize = String(d.model ?? "").split("+").filter(Boolean).length;
+const disagreements = (Array.isArray(d.citations) ? d.citations : []).flatMap((citation) => {
+  const counts = citationPanelCounts(citation?.panel_counts, panelSize);
+  return counts ? [{ citation, counts }] : [];
+});
 ---
 <section aria-labelledby={`auto-h-${id}`} data-auto-review={id} data-auto-review-state={state}>
   <h2 id={`auto-h-${id}`}>Automatic review</h2>
@@ -41,6 +47,18 @@ const isDup = typeof d.duplicate_of === "string" && /^[A-Z]+-[A-Za-z0-9-]+$/.tes
     {d.confirmed_at && <div><dt>Confirmed</dt><dd><Time iso={d.confirmed_at} /></dd></div>}
     {d.prover_verification?.at && <div><dt>Prover verification</dt><dd><Time iso={d.prover_verification.at} /></dd></div>}
   </dl>
+  {disagreements.length > 0 && (
+    <>
+      <h3>Where the automatic reviewers disagreed</h3>
+      <ul class="list-disc pl-6" data-citation-disagreements>
+        {disagreements.map(({ citation, counts }) => (
+          <li><UntrustedText inline text={[citation.pin, citation.path, citation.lines].filter(Boolean).join(" · ")} objectId={id} authorId={null} />
+            {" — "}{counts.supports} supporting, {counts.contradicts} contradicting, {counts["not-found"]} unable to locate the excerpt.
+          </li>
+        ))}
+      </ul>
+    </>
+  )}
   <h3>Reasoning</h3>
   <div data-auto-reasoning><UntrustedText text={String(d.reasoning ?? "")} objectId={id} authorId={null} plain label="Automatic review" by="the model" /></div>
 </section>

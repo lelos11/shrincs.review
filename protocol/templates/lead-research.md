@@ -74,6 +74,17 @@ Pay (policy/points.yaml `question_batch_full`): the batch is paid once, when the
 accepted as new; a partial batch is paid pro rata. Duplicates and refused questions earn nothing. If someone else's
 finding from one of your questions is accepted, you also earn the follow-up credit.
 
+### Optional comparison
+Use the packet's `research_method` as a worksheet within this assignment. Check the source revision and the
+assumptions behind earlier results. State which condition changed, what you observed and where your check
+stopped. The latest `recent_outcomes` are contributor notes. Verify any claim you rely on.
+
+### Optional evidence receipts
+For a finding with source pins, you may add `evidence_receipts` in its front matter. Each of the 1–8 entries
+names a `claim`, its zero-based `pin_index` in this record's `pins`, the `method` (`source`, `derivation`, `runner`
+or `proof`), a `result` (`supports`, `contradicts` or `inconclusive`) and `limitations`. Use 1–300 characters
+each for the claim and limits. Report only work actually checked. Required evidence and review rules still apply.
+
 ## Allowed paths (policy/paths.yaml)
 - `findings/FND-*/finding.md`
 - `findings/FND-*/evidence/**`

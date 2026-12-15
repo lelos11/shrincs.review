@@ -753,6 +753,24 @@
       "state": "intake-rejected"
     }
   ],
+  "research": {
+    "baseline": "R0",
+    "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "eligible": 1, "omitted": 2, "blocked": 1, "flagged": 0,
+    "questions": [{
+      "task": "TASK-000101", "source": "ASK-000001", "priority": 5, "targets": ["FND-000001"],
+      "available_at": "2026-12-10T08:00:00Z",
+      "text": {
+        "_untrusted": true, "object_id": "TASK-000101", "author_id": null,
+        "boundary": "abcdef0123456789",
+        "content": "<<<UNTRUSTED_abcdef0123456789>>>\nDoes a restored signer re-read its counter? <em>fixture</em>\n<<<END_UNTRUSTED_abcdef0123456789>>>"
+      }
+    }],
+    "blockers": [{
+      "task": "TASK-000002", "kind": "crosstest-vectors", "holders": 2,
+      "releases": {"blocked-tool": 1, "blocked-knowledge": 1, "premise-doubtful": 0}
+    }]
+  },
   "orchestrator_runs": [
     {
       "id": "ORUN-000001",
@@ -786,6 +804,11 @@
     },
     {
       "id": "ORUN-000002",
+      "dry_run": true,
+      "council": {
+        "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "assessments": [{ "role": "scope", "selection": { "task": "TASK-000101", "reason": "compare-revisions" } }]
+      },
       "at": "2026-12-10T11:00:00Z",
       "inputs": {
         "open_tasks": 3,
@@ -793,7 +816,7 @@
       },
       "actions": [],
       "dropped": [],
-      "prs": [],
+      "prs": ["planned:orchestrator/sample/1"],
       "spend_usd": 0.4
     }
   ],

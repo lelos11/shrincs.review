@@ -91,6 +91,18 @@ export interface AutoReviewCitation {
   lines?: string;
   check: CitationCheck;
   note?: string;
+  /** Only the server panel can add these counts. The selected check and all decision rules stay independent. */
+  panel_counts?: Record<CitationCheck, number>;
+}
+
+/** Keep only bounded, conflicting panel counts from a signed result or snapshot. */
+export function citationPanelCounts(raw: unknown, panelSize: number): Record<CitationCheck, number> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Number.isInteger(panelSize) || panelSize < 2) return;
+  const counts = raw as Record<CitationCheck, number>;
+  if (CITATION_CHECKS.some((key) => !Number.isInteger(counts[key]) || counts[key] < 0)) return;
+  if (CITATION_CHECKS.filter((key) => counts[key] > 0).length < 2) return;
+  if (counts.supports + counts.contradicts + counts["not-found"] > Math.min(panelSize, 32)) return;
+  return { supports: counts.supports, contradicts: counts.contradicts, "not-found": counts["not-found"] };
 }
 
 /** What the model must return (strict JSON). `model` and `cost` are added by the Lambda, not the model. */
@@ -116,7 +128,7 @@ export type ParseResult = { ok: true; value: AutoReviewOutput } | { ok: false; e
 const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
 
 /** Strict validation. Unknown keys, wrong types or out-of-range values fail. A single ```json fence is tolerated. */
-export function parseAutoReviewOutput(text: string, kind: AutoReviewKind, citations: CitationRef[]): ParseResult {
+export function parseAutoReviewOutput(text: string, kind: AutoReviewKind, citations: CitationRef[], panelSize = 0): ParseResult {
   let t = text.trim();
   const fence = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(t);
   if (fence) t = (fence[1] ?? "").trim();
@@ -169,7 +181,13 @@ export function parseAutoReviewOutput(text: string, kind: AutoReviewKind, citati
       continue;
     }
     citationAllowance.set(citKey, allowance - 1);
-    cits.push({ pin: r.pin, path: r.path, ...(typeof r.lines === "string" ? { lines: r.lines } : {}), check: r.check as CitationCheck, ...(typeof r.note === "string" ? { note: r.note.slice(0, 500) } : {}) });
+    // Model parsing never supplies a panel size. A model cannot author its own vote counts.
+    const counts = citationPanelCounts(r.panel_counts, panelSize);
+    cits.push({
+      pin: r.pin, path: r.path, ...(typeof r.lines === "string" ? { lines: r.lines } : {}),
+      check: r.check as CitationCheck, ...(typeof r.note === "string" ? { note: r.note.slice(0, 500) } : {}),
+      ...(counts ? { panel_counts: counts } : {}),
+    });
   }
   // Every cited excerpt must be judged.
   for (const c of citations) if (!cits.some((x) => x.pin === c.pin && x.path === c.path)) return { ok: false, error: `citation ${c.pin} ${c.path} not judged` };
@@ -308,8 +326,15 @@ export function mergePanelVotes(votes: AutoReviewVote[], minAgree: number): Pane
 
   const byKey = new Map<string, AutoReviewCitation[]>();
   for (const v of votes) {
+    // Repeated judgements of the same excerpt by one model are one vote. Keep its most cautious check.
+    const once = new Map<string, AutoReviewCitation>();
     for (const cit of v.output.citations) {
-      const key = `${cit.pin}\u0000${cit.path}\u0000${cit.lines ?? ""}`;
+      const range = (cit.lines ?? "").replace(/^L?(\d+)(?:-L?(\d+))?$/, (_, start, end) => end ? `${start}-${end}` : start);
+      const key = `${cit.pin}\u0000${cit.path}\u0000${range}`;
+      const prev = once.get(key);
+      if (!prev || CHECK_RANK[cit.check] > CHECK_RANK[prev.check]) once.set(key, cit);
+    }
+    for (const [key, cit] of once) {
       const list = byKey.get(key);
       if (list) list.push(cit);
       else byKey.set(key, [cit]);
@@ -320,7 +345,14 @@ export function mergePanelVotes(votes: AutoReviewVote[], minAgree: number): Pane
     for (const x of list) checks.set(x.check, (checks.get(x.check) ?? 0) + 1);
     const check = [...checks.entries()].sort((a, b) => b[1] - a[1] || CHECK_TIE_ORDER.indexOf(a[0]) - CHECK_TIE_ORDER.indexOf(b[0]))[0]![0];
     const pick = list.find((x) => x.check === check)!;
-    return { pin: pick.pin, path: pick.path, ...(pick.lines !== undefined ? { lines: pick.lines } : {}), check, ...(pick.note !== undefined ? { note: pick.note } : {}) };
+    const counts = citationPanelCounts({
+      supports: checks.get("supports") ?? 0, contradicts: checks.get("contradicts") ?? 0,
+      "not-found": checks.get("not-found") ?? 0,
+    }, n);
+    return {
+      pin: pick.pin, path: pick.path, ...(pick.lines !== undefined ? { lines: pick.lines } : {}),
+      check, ...(pick.note !== undefined ? { note: pick.note } : {}), ...(counts ? { panel_counts: counts } : {}),
+    };
   });
 
   const lead = majority.find((v) => v.output.severity === severity) ?? majority[0]!;

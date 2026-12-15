@@ -9,7 +9,7 @@ import { CAMPAIGN_SLUG, COV_ID, DIG_ID, EXP_ID, HEX_OID, PIN_ID, PIN_KEY_SRC, SL
 import { err, flag, type Issue } from "./issues.ts";
 import {
   AUTONOMY, MAX_SUBAGENTS, type DecisionFrontMatter, FINDING_TYPES, GRAVEYARD_KINDS, GRAVEYARD_REASONS, REPRODUCTION, SEVERITIES, SKILL_TRACKS, STRATA, TASK_KINDS, TIERS,
-  VERDICTS, type NodeType, type RecordFile,
+  EVIDENCE_METHODS, EVIDENCE_RESULTS, VERDICTS, type NodeType, type RecordFile,
 } from "./model.ts";
 
 /** Record kinds the checker knows a schema for. Graph node types plus non-node files. */
@@ -144,6 +144,15 @@ const DERIVED_FIELDS: Partial<Record<RecordKind, string[]>> & { all: string[] } 
   proof: ["build_status", "statement_match"],
 };
 
+const RECEIPTS = opt(array(object({
+  claim: req(maxLen(300)),
+  pin_index: req(int(0)),
+  method: req(oneOf(EVIDENCE_METHODS)),
+  result: req(oneOf(EVIDENCE_RESULTS)),
+  limitations: req(maxLen(300)),
+  evidence_path: opt(SAFE_PIN_PATH),
+}, { closed: true }), { min: 1, max: 8 }));
+
 const FINDING: Record<string, FieldSpec> = {
   ...common("finding", ids("FND")),
   baseline: req(BASELINE),
@@ -154,6 +163,7 @@ const FINDING: Record<string, FieldSpec> = {
   severity_argument: opt(str),
   assumptions: req(anyOf("a list of strings or a string", array(str), str)),
   evidence: req(str),
+  evidence_receipts: RECEIPTS,
   finder_confidence: req(prob),
   prior_art: req(str),
   task: req(anyOf("a TASK- ID or unsolicited-finding", ids("TASK"), literal("unsolicited-finding"))),
@@ -181,6 +191,7 @@ const REVIEW: Record<string, FieldSpec> = {
   severity_assessment: opt(object({ level: req(SEVERITY), definition: req(SEVERITY) }, { closed: true })),
   reproduction: req(oneOf(REPRODUCTION)),
   reproduction_logs: opt(array(URL)),
+  evidence_receipts: RECEIPTS,
   reviewer_confidence: req(prob),
   human_confirmed: opt(bool),
   // ADR 0025: every implementer context entry on the subject, acknowledged (reviewers may disagree, not ignore).
@@ -521,6 +532,21 @@ function semanticChecks(kind: RecordKind, d: Record<string, unknown>, path: stri
       out.push(err(path, "agent.guardrail_note.required", "agent.guardrail_note must describe what guardrail or restriction was encountered when guardrail_encountered is true"));
     } else {
       out.push(flag(path, "agent.guardrail-encountered", "agent reported encountering a cyber/safety guardrail during this work"));
+    }
+  }
+  if ((kind === "finding" || kind === "review") && Array.isArray(d.evidence_receipts)) {
+    const subject = kind === "finding" ? d.id : d.subject;
+    const pinCount = Array.isArray(d.pins) ? d.pins.length : 0;
+    for (const [i, receipt] of d.evidence_receipts.entries()) {
+      if (!receipt || typeof receipt !== "object") continue; // Shape errors are reported by the schema.
+      if (typeof receipt.pin_index === "number" && receipt.pin_index >= pinCount) {
+        out.push(err(path, "receipt.pin-index", `evidence_receipts[${i}].pin_index must refer to this record's pins, starting at 0`));
+      }
+      const file = receipt.evidence_path;
+      if (typeof file === "string" && (typeof subject !== "string" || !/^FND-\d{6,}$/.test(subject)
+          || !file.startsWith(`findings/${subject}/evidence/`) || file.split("/").some((s) => !s || s === "." || s === ".."))) {
+        out.push(err(path, "receipt.path", `evidence_receipts[${i}].evidence_path must name a file in this finding's evidence directory`));
+      }
     }
   }
   if (kind === "finding") {

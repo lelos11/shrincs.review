@@ -399,7 +399,7 @@ describe("public reads", () => {
     const snap = (await (await env.req("GET", "/api/v1/snapshot")).json()) as any;
     expect(snap.schema).toBe("shrincs-api-snapshot/1");
     expect(snap.people[0]).not.toHaveProperty("capability");
-    expect(Object.keys(snap)).toEqual(["schema", "generated_at", "status", "tasks", "leases", "audit", "ledger", "people", "intake", "orchestrator_runs", "follow_ups", "escalations_closed", "require_final_auto_review", "implementer", "designations", "questions", "guardrails"]);
+    expect(Object.keys(snap)).toEqual(["schema", "generated_at", "status", "tasks", "leases", "audit", "ledger", "people", "intake", "orchestrator_runs", "follow_ups", "escalations_closed", "require_final_auto_review", "implementer", "designations", "questions", "research", "guardrails"]);
   });
   it("follow-ups from merged deliverables appear enveloped in the snapshot and GET /follow-ups (ADR 0016)", async () => {
     const env = makeEnv();

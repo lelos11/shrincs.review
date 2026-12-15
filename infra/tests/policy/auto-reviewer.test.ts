@@ -29,10 +29,11 @@ describe("modules/auto-reviewer (ADR 0035)", () => {
     expect(vars).toMatch(/default\s+= \["global\.amazon\.ergo-1\.0", "global\.xai\.grok-4\.7", "global\.moonshotai\.kimi-k3\.1"\]/);
     expect(MOD).not.toMatch(/"\*"/);
   });
-  it("reads only the internal HMAC secret", () => {
+  it("reads only the internal HMAC by default, plus one credential when sessions replace model access", () => {
     const secrets = /sid\s+= "InternalHmac"[\s\S]*?resources\s+= \[([^\]]*)\]/.exec(MOD)?.[1];
     expect(secrets?.trim()).toBe("var.internal_hmac_secret_arn");
-    expect(MOD.match(/secretsmanager:/g)).toHaveLength(1);
+    expect(MOD.match(/"secretsmanager:[A-Za-z]+"/g)).toEqual(['"secretsmanager:GetSecretValue"', '"secretsmanager:GetSecretValue"']);
+    expect(MOD).toMatch(/var\.session_secret_arn == null \? \[1\] : \[\]\s+content \{\s+sid\s+= "BedrockReviewPanelOnly"/);
   });
   it("alarms on both ALERT markers", () => {
     expect(MOD).toMatch(/"auto-review-failed"\s+= \{/);
@@ -46,5 +47,34 @@ describe("modules/auto-reviewer (ADR 0035)", () => {
     expect(web).not.toMatch(/auto.review/i);
     const webModule = /module "web_host" \{[\s\S]*?\n\}/.exec(ROOT)?.[0] ?? "";
     expect(webModule).not.toMatch(/auto_review/);
+  });
+});
+
+describe("Opt-in server sessions", () => {
+  const orchestrator = stripComments(read(join(INFRA, "modules/orchestrator/main.tf")));
+  for (const [name, worker] of [["orchestrator", orchestrator], ["auto-reviewer", MOD]] as const) {
+    it(`${name} receives only an explicitly configured ARN for its own account and region`, () => {
+      const vars = stripComments(read(join(INFRA, `modules/${name}/variables.tf`)));
+      const key = `${name.replace("-", "_")}_session_secret_arn`;
+      expect(vars).toMatch(/variable "session_secret_arn" \{[^}]*default\s+= null/);
+      expect(VARS).toMatch(new RegExp(`variable "${key}" \\{[^}]*default\\s+= null`));
+      expect(ROOT).toMatch(new RegExp(`session_secret_arn\\s+= var\\.${key}\\b`));
+      expect(worker).toMatch(/var\.session_secret_arn == null \? \[\] : \[var\.session_secret_arn\]\s+content \{\s+sid\s+= "SessionCredential"\s+actions\s+= \["secretsmanager:GetSecretValue"\]\s+resources\s+= \[statement.value\]/);
+      expect(worker).toContain('^arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$');
+      expect(worker).toContain("var.session_secret_arn != var.internal_hmac_secret_arn");
+      expect(worker).toContain("var.session_secret_arn == null ? {} : { SESSION_SECRET_ARN = var.session_secret_arn }");
+    });
+  }
+  it("requires a session credential for advisory review and limits conditional proxy egress to the orchestrator", () => {
+    expect(VARS).toMatch(/variable "research_council_enabled" \{[^}]*default\s+= false/);
+    expect(orchestrator).toContain("!var.research_council_enabled || var.session_secret_arn != null");
+    expect(orchestrator).toContain('var.research_council_enabled ? { RESEARCH_COUNCIL_ENABLED = "true" } : {}');
+    expect(orchestrator).toContain("var.session_secret_arn == null && local.use_bedrock");
+    expect(orchestrator).toContain("var.session_secret_arn == null && length(local.key_providers)");
+    expect(MOD).not.toContain("RESEARCH_COUNCIL_ENABLED");
+    expect(ROOT).toMatch(/orchestrator_sessions\s+= var\.enable_orchestrator && var\.orchestrator_session_secret_arn != null/);
+    const proxy = stripComments(read(join(INFRA, "modules/egress-proxy/main.tf")));
+    expect(proxy).toContain('concat(local.lines.orchestrator, var.orchestrator_sessions ? ["sessions.shrincs.review"] : [])');
+    expect(proxy.match(/sessions\.shrincs\.review/g)).toHaveLength(1);
   });
 });

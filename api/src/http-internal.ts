@@ -17,6 +17,7 @@ import { approverInvolvement, reassignableLeases } from "./internal.ts";
 import { settleLease, sweepIfStale } from "./leases.ts";
 import { mutationErrors as error } from "./mutation-boundary.ts";
 import { consumeQuota, handleEvent, heldIds, recordDelivery, verifyHmac, verifyLease } from "./ops.ts";
+import { readResearchBrief } from "./research.ts";
 import { publicPerson, type PersonRow } from "./people.ts";
 import { ApiError, DAY, MIN, iso } from "./util.ts";
 
@@ -99,6 +100,7 @@ export const api = HttpApi.make("InternalApi").add(HttpApiGroup.make("internal")
   Endpoint.get("heldIds", "/internal/ids/held", {
     headers, query: { holder: queryValue }, success: heldIdsSchema, error,
   }),
+  Endpoint.get("research", "/internal/orchestrator/research", { headers, success: Schema.JsonObject, error }),
   Endpoint.get("people", "/internal/people", { headers, success: peopleList, error }),
   Endpoint.get("designations", "/internal/designations", { headers, success: designationsList, error }),
   Endpoint.post("involvement", "/internal/approvals/involvement", {
@@ -194,6 +196,10 @@ function makeInternal(ctx: Ctx) {
       const q = yield* signedQuery;
       return yield* attemptSync(() => checkHeldIds(heldIds(ctx, { holder: q("holder") })));
     }),
+    research: Effect.gen(function* () {
+      yield* signedQuery;
+      return yield* attemptSync(() => runSqlRead(ctx.db, readResearchBrief(ctx)));
+    }),
     people: Effect.gen(function* () {
       yield* signedQuery;
       return yield* attemptSync(() => {
@@ -262,6 +268,7 @@ export const layer = (ctx: Ctx) => HttpApiBuilder.layer(api).pipe(
       .handleRaw("involvement", () => finishRequest(Effect.map(service.involvement, jsonReply)))
       .handleRaw("verify", () => finishRequest(Effect.map(service.verify, jsonReply)))
       .handleRaw("heldIds", () => finishRequest(Effect.map(service.heldIds, jsonReply)))
+      .handleRaw("research", () => finishRequest(Effect.map(service.research, jsonReply)))
       .handleRaw("people", () => finishRequest(Effect.map(service.people, jsonReply)))
       .handleRaw("designations", () => finishRequest(Effect.map(service.designations, jsonReply)))
       .handleRaw("reassignable", () => finishRequest(Effect.map(service.reassignable, jsonReply)))

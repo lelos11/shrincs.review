@@ -7,6 +7,7 @@ import { activeImplementers, envelope, type FindingFrontMatter, newBoundary, pin
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { appendAudit } from "./audit.ts";
+import { findingContentHash } from "./autoreview.ts";
 import type { Ctx } from "./context.ts";
 import { tx } from "./db.ts";
 import { lintText } from "./lint.ts";
@@ -610,12 +611,48 @@ export function addAnswer(ctx: Ctx, person: number, body: Record<string, unknown
   return tx(ctx.db, () => ({ entry: entryView(ctx, insertEntry(ctx, { kind: "answer", subject: `Q#${q}`, author: person, supersedes, category: null, body: contributorText(ctx, body.body, "body"), link: null, round_task: null }, requestId)) }));
 }
 
+const observation = Schema.Struct({ commit: Schema.String, observation: Schema.String });
+const isComparison = Schema.is(Schema.Struct({
+  before: observation, after: observation, conditions: Schema.String, control: Schema.String,
+  limitations: Schema.String, finding_hash: Schema.optionalKey(Schema.String),
+}));
+
+/** Render once so replay uses the original revision even after an amendment. No links or evidence are fetched. */
+function comparisonReport(ctx: Ctx, value: unknown, hash: string, link: string | null): string {
+  if (!isComparison(value)) throw new ApiError("invalid-input", "comparison requires before and after observations, conditions, control and limitations");
+  if (value.finding_hash !== undefined && value.finding_hash !== hash) {
+    throw new ApiError("invalid-input", "comparison.finding_hash does not match the current finding");
+  }
+  const { before, after } = value;
+  if (!COMMIT_RE.test(before.commit) || !COMMIT_RE.test(after.commit) || before.commit === after.commit) {
+    throw new ApiError("invalid-input", "comparison requires two distinct 40-hex commits");
+  }
+  if (link && COMMIT_RE.test(link) && link !== after.commit) {
+    throw new ApiError("invalid-input", "comparison.after.commit must match the supplied commit link");
+  }
+  const line = (field: string, v: string) => {
+    if (/[\r\n\u2028\u2029]/.test(v)) throw new ApiError("invalid-input", `comparison.${field} must be one line`);
+    return contributorText(ctx, v, `comparison.${field}`, 1, 500);
+  };
+  return [
+    `Finding revision (SHA-256) · ${hash}`,
+    `Conditions · ${line("conditions", value.conditions)}`,
+    `Before · ${before.commit} · ${line("before.observation", before.observation)}`,
+    `After · ${after.commit} · ${line("after.observation", after.observation)}`,
+    `Control · ${line("control", value.control)}`,
+    `Limitations · ${line("limitations", value.limitations)}`,
+  ].join("\n\n");
+}
+
 /** Maintainer control `verify-fixed`: the last step after "addressed upstream". Never written by an implementer. */
 export function verifyFixed(ctx: Ctx, maintainer: number, body: Record<string, unknown>, reason: string, requestId: string): Record<string, unknown> {
   const subject = body.finding;
-  if (typeof subject !== "string" || !findingExists(ctx, subject)) throw new ApiError("invalid-input", "finding: a merged finding ID");
+  const finding = ctx.repo?.findings.find((b) => b.finding.data.id === subject);
+  if (typeof subject !== "string" || !finding) throw new ApiError("invalid-input", "finding: a merged finding ID");
   const link = linkOf(body.link, true);
-  return tx(ctx.db, () => ({ action: "verify-fixed", entry: entryView(ctx, insertEntry(ctx, { kind: "verified-fixed", subject, author: maintainer, supersedes: null, category: null, body: reason, link, round_task: null }, requestId)) }));
+  const text = body.comparison === undefined ? reason
+    : `${reason}\n\n${comparisonReport(ctx, body.comparison, findingContentHash(finding), link)}`;
+  return tx(ctx.db, () => ({ action: "verify-fixed", entry: entryView(ctx, insertEntry(ctx, { kind: "verified-fixed", subject, author: maintainer, supersedes: null, category: null, body: text, link, round_task: null }, requestId)) }));
 }
 
 // ---- public views (same data for everyone) ------------------------------------------------------------------

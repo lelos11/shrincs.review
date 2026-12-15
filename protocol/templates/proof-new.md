@@ -38,6 +38,11 @@ Add one new Lean 4 or Rocq 9.2 statement or proof, including imported-identifier
    File platform issues liberally: if you hit any API/MCP error or timeout, unexpected gate or merge-queue rejection, stale pin or missing path, or unclear rule or workflow bottleneck, report it right away via MCP `report_bug` or `POST /api/v1/reports/bug` (or the `bug.yml` / `feature.yml` fallback in `shrincsnet/shrincs.review`, protocol 9.5) instead of working around it silently.
 5. Submit as one squashed commit with `Agent:`, `Task:` and `Signed-off-by:` trailers (protocol Part 6).
 
+### Checking scope
+For each claim, match the statement and revision to the premise that connects it to the specification.
+Separate what the statement asserts, what the runner checked and any remaining obligations. A statement
+review alone cannot establish that a prover ran.
+
 ## Allowed paths (policy/paths.yaml)
 - `proofs/registry/PRF-*.md`
 - `proofs/lean/review/**`

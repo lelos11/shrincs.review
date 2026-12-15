@@ -19,9 +19,10 @@ import { loadConfig, REQUIRED_ENV as REQUIRED, type OrchestratorConfig } from ".
 import { DynamoLedgerStore, type DynamoClient } from "./dynamo.ts";
 import { runPass, type OrchestratorDeps } from "./handler.ts";
 import { makeProviders, type ConverseClient, type ConverseOutput } from "./providers.ts";
+import { SessionProvider, sessionSecretArn } from "./session.ts";
 
 export const REQUIRED_ENV: string[] = [...REQUIRED];
-export const OPTIONAL_ENV = ["HTTPS_PROXY", "NO_PROXY", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET"] as const;
+export const OPTIONAL_ENV = ["HTTPS_PROXY", "NO_PROXY", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET", "SESSION_SECRET_ARN", "RESEARCH_COUNCIL_ENABLED"] as const;
 
 type Credentials = { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
 
@@ -63,10 +64,14 @@ export function makeOrchestrator(config: OrchestratorConfig, ports: Orchestrator
   const api = new TaskApiClient({ base: config.taskApiBase, secret: () => ports.secrets.getString(config.hmacSecretArn), fetch: ports.fetch });
   const budget = Number(env.GITHUB_CALL_BUDGET ?? "") || 150;
   const log = makeLogger({ fn: "orchestrator" });
+  const sessionArn = sessionSecretArn(env.SESSION_SECRET_ARN, config.hmacSecretArn);
+  const council = env.RESEARCH_COUNCIL_ENABLED === "true";
+  if (council && !sessionArn) throw new Error("research council needs the session server");
   const base: Omit<OrchestratorDeps, "taskApi" | "github"> = {
     config,
     ledger: new DynamoLedgerStore(ports.dynamo, config.budgetTable),
-    providers: makeProviders(config.providers, config.bedrockModelId, { bedrock: () => ports.converse }),
+    council: council && sessionArn ? new SessionProvider(config.bedrockModelId, () => ports.secrets.getString(sessionArn), ports.fetch, "council") : undefined,
+    providers: sessionArn ? [new SessionProvider(config.bedrockModelId, () => ports.secrets.getString(sessionArn), ports.fetch, "operations")] : makeProviders(config.providers, config.bedrockModelId, { bedrock: () => ports.converse }),
     log: (line) => log.info("pass", line),
     warn: (msg, fields) => log.warn(msg, fields),
   };

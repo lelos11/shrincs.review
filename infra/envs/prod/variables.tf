@@ -121,6 +121,18 @@ variable "enable_orchestrator" {
   default = false
 }
 
+variable "orchestrator_session_secret_arn" {
+  description = "Optional full secret ARN for server sessions in the orchestrator."
+  type        = string
+  default     = null
+}
+
+variable "research_council_enabled" {
+  description = "Enable advisory question review when the orchestrator has session access."
+  type        = bool
+  default     = false
+}
+
 variable "enable_merge_train" {
   description = "ADR 5098: the merge-train host (modules/merge-train), its subnet source on the egress proxy, broker-train, the train events queue and webhook-ingest's train route. Default off."
   type        = bool
@@ -180,6 +192,12 @@ variable "enable_auto_reviewer" {
   description = "ADR 0035: the auto-reviewer Lambda, its Bedrock-scoped role, the API host invoke grant and the ALERT alarms. Default off."
   type        = bool
   default     = false
+}
+
+variable "auto_reviewer_session_secret_arn" {
+  description = "Optional full secret ARN for server sessions in the automatic reviewer."
+  type        = string
+  default     = null
 }
 
 variable "auto_reviewer_reserved_concurrency" {

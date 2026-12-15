@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultContext, deriveFinding, isEnvelope } from "@shrincs/checker";
+import { findingContentHash } from "../src/autoreview.ts";
 import { makeCtx } from "../src/context.ts";
 import { openDb } from "../src/db.ts";
 import { eligibleFor, peekFirstTask } from "../src/leases.ts";
@@ -21,6 +22,14 @@ const OTHER_IMPL = 7_000_002;
 const RESERVED = 7_000_003;
 const PLAIN = 7_000_004;
 const NOTE = "synthetic-reservation-note-zq81";
+const verification = {
+  action: "verify-fixed", finding: "FND-000001", link: "d".repeat(40), reason: "The repeated check passed.",
+  comparison: {
+    before: { commit: "a".repeat(40), observation: "The first page was empty." },
+    after: { commit: "d".repeat(40), observation: "The first page included all three entries." },
+    conditions: "Three entries, one page.", control: "An empty page stayed empty.", limitations: "One page only.",
+  },
+};
 
 function roster(env: TestEnv, ids: number[] = [IMPL, OTHER_IMPL]): void {
   env.ctx.governance.implementers = ids.map((id) => ({
@@ -93,6 +102,32 @@ describe("implementer add-only writes", () => {
     expect(v.fix_status).toBe("verified-fixed");
     expect(v.verified_fixed[0].label).toBe("Maintainer");
     expect(v.outcome_unchanged).toBe(true);
+  });
+
+  it("records a bounded paired check on the current revision without changing the finding outcome", async () => {
+    const env = makeEnv();
+    const headers = await maint(env);
+    const submit = (comparison: unknown) => env.req("POST", "/api/v1/admin/control", { headers, body: { ...verification, comparison } });
+    const finding = env.ctx.repo!.findings.find((b) => b.finding.data.id === verification.finding)!;
+    const finding_hash = findingContentHash(finding);
+    const { comparison } = verification;
+    for (const changed of [
+      { finding_hash: "0".repeat(64) }, { before: comparison.after }, { before: { ...comparison.before, commit: "main" } },
+      { after: { ...comparison.after, commit: "c".repeat(40) } }, { control: "" }, { conditions: "one\ntwo" },
+      { limitations: "x".repeat(501) }, { after: {} },
+    ]) {
+      expect(await j(await submit({ ...comparison, ...changed }))).toMatchObject({ error: "invalid-input" });
+    }
+    const result = await j(await submit({ ...comparison, finding_hash }));
+    expect(result.entry).toMatchObject({ label: "Maintainer", kind: "verified-fixed" });
+    expect(isEnvelope(result.entry.body)).toBe(true);
+    for (const part of [finding_hash, comparison.before.commit, comparison.after.commit, comparison.before.observation,
+      comparison.after.observation, comparison.conditions, comparison.control, comparison.limitations]) {
+      expect(result.entry.body.content).toContain(part);
+    }
+    const view = await j(await env.req("GET", "/api/v1/implementer/subjects/FND-000001"));
+    expect(view.verified_fixed).toHaveLength(1);
+    expect(view.outcome_unchanged).toBe(true);
   });
 
   it("second look opens a fresh round, then attaches further requests to the open round; no cap", async () => {
@@ -439,6 +474,7 @@ describe("private reservations", () => {
   it("rebuild from the public audit restores implementer entries and roles, never reservations", async () => {
     const env = makeEnv();
     const mh = await maint(env);
+    expect((await env.req("POST", "/api/v1/admin/control", { headers: mh, body: verification })).status).toBe(200);
     await env.req("POST", "/api/v1/admin/control", { headers: mh, body: { action: "implementer-reserve", person: RESERVED, scope: ["net-node"], note: NOTE, reason: "owner" } });
     await env.req("POST", "/api/v1/admin/control", { headers: mh, body: { action: "implementer-reserve", person: OTHER_IMPL, scope: ["bip"], note: NOTE, reason: "owner" } });
     const ta = await env.signIn(RESERVED, "accepter");

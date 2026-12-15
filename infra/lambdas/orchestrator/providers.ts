@@ -1,5 +1,5 @@
 // Model providers and the guarded call path (01 REQ-802, REQ-803; 03 §2.3 C; owner decision: Bedrock only today).
-// Only AWS Bedrock (Converse API) is implemented. `openai` and `anthropic` are named so configuration can list them
+// The same priced models can run directly or behind the session server. `openai` and `anthropic` are named so configuration can list them
 // later, but selecting them fails with an explicit "not configured" error.
 //
 // Every model call goes through ModelGateway.call(), which reserves the worst-case cost with the BudgetGuard
@@ -7,12 +7,15 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { BudgetGuard, type Micros, type RefusalReason, type Reservation } from "./budget.ts";
+import type { SessionAgent } from "./session.ts";
 import type { Price, SubPass } from "./policy.ts";
 
 export const KNOWN_PROVIDERS = ["bedrock", "openai", "anthropic"] as const;
-export type ProviderName = (typeof KNOWN_PROVIDERS)[number];
+// Session transport is selected separately and replaces the whole direct provider list.
+export type ProviderName = (typeof KNOWN_PROVIDERS)[number] | "session";
 
 export interface ModelRequest {
+  agent?: SessionAgent;
   system: string;
   user: string;
   maxTokens: number;
@@ -28,12 +31,14 @@ export interface ModelUsage {
 export interface ModelResponse {
   text: string;
   usage: ModelUsage | null;
+  costMicros?: Micros;
   stopReason: string;
 }
 
 export interface ModelProvider {
   readonly name: ProviderName;
   readonly model: string;
+  readonly sessionLimits?: { overhead: number; output: number };
   complete(req: ModelRequest): Promise<ModelResponse>;
 }
 
@@ -131,9 +136,11 @@ export function maxInputTokens(req: ModelRequest, overheadTokens: number): numbe
 }
 
 /** Worst case in µUSD: max input tokens × the dearest input-side price + max_tokens × output price. */
-export function worstCaseMicros(req: ModelRequest, price: Price, overheadTokens: number): Micros {
+export function worstCaseMicros(req: ModelRequest, price: Price, overheadTokens: number, provider?: ModelProvider): Micros {
   const inPrice = Math.max(price.input, price.cache_read, price.cache_write);
-  return Math.ceil(maxInputTokens(req, overheadTokens) * inPrice + req.maxTokens * price.output);
+  const limits = provider?.sessionLimits;
+  return Math.ceil(maxInputTokens(req, Math.max(overheadTokens, limits?.overhead ?? 0)) * inPrice
+    + Math.max(req.maxTokens, limits?.output ?? 0) * price.output);
 }
 
 /** USD per million tokens = µUSD per token, so the products are already µUSD. */
@@ -175,7 +182,7 @@ export class ModelGateway {
   ) {}
 
   priceFor(p: ModelProvider): Price | undefined {
-    return this.prices[`${p.name}:${p.model}`];
+    return this.prices[`${p.name === "session" ? "bedrock" : p.name}:${p.model}`];
   }
 
   /** Largest worst-case cost the sub-pass may still reserve. */
@@ -199,7 +206,7 @@ export class ModelGateway {
       };
       const price = this.priceFor(provider);
       if (!price) return refuse("no-price");
-      const worst = worstCaseMicros(req, price, this.overheadTokens);
+      const worst = worstCaseMicros(req, price, this.overheadTokens, provider);
       if (worst > this.remainingFor(subPass)) return refuse("sub-pass-budget");
 
       const r = yield* Effect.tryPromise({ try: () => this.guard.reserve(this.runId, callId, worst), catch: (e) => e });
@@ -207,13 +214,17 @@ export class ModelGateway {
       this.subSpent.set(subPass, (this.subSpent.get(subPass) ?? 0) + worst);
 
       // Only provider failures determine billing. Ledger failures must escape without another settlement.
-      const response = yield* Effect.result(Effect.tryPromise({ try: () => provider.complete(req), catch: (e) => e }));
+      const response = yield* Effect.result(Effect.tryPromise({ try: () => provider.complete(provider.name === "session" ? { ...req, agent: req.agent ?? role } : req), catch: (e) => e }));
       const actual = Result.isFailure(response)
         ? (rejectedBeforeInference(response.failure) ? 0 : worst)
-        : (response.success.usage ? actualMicros(response.success.usage, price) : worst);
+        : Math.max(response.success.costMicros ?? 0, response.success.usage ? actualMicros(response.success.usage, price) : worst);
       yield* Effect.tryPromise({ try: () => this.settle(r.reservation, actual, subPass, provider), catch: (e) => e });
       if (Result.isFailure(response)) {
         rec(worst, actual, actual === 0 ? "provider-error:rejected" : "provider-error");
+        return { ok: false, reason: "provider-error", reserved: worst, actual };
+      }
+      if (provider.name === "session" && actual > worst) {
+        rec(worst, actual, "provider-error:overrun");
         return { ok: false, reason: "provider-error", reserved: worst, actual };
       }
       rec(worst, actual, actual > worst ? "ok:overrun" : "ok");

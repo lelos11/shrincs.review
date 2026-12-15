@@ -7,7 +7,7 @@ import { loadPolicy, loadRepo, replenishPolicy, type CommonFrontMatter, type Gra
 import { allAudit } from "../src/audit.ts";
 import { defaultConfig, makeCtx } from "../src/context.ts";
 import { all, get, openDb } from "../src/db.ts";
-import { DIGEST_SUFFIX, QUESTION_BATCH_EVENT, SOURCING_SUFFIX, issuableQuestions, rankedAreas, replenish, replenishDigests } from "../src/replenish.ts";
+import { DIGEST_CHANGED, DIGEST_SUFFIX, QUESTION_BATCH_EVENT, SOURCING_SUFFIX, issuableQuestions, rankedAreas, replenish, replenishDigests } from "../src/replenish.ts";
 import { rebuildFromAudit } from "../src/snapshot.ts";
 import { importRepo, liveState, taskPublic, taskRow, type TaskRow } from "../src/tasks.ts";
 import { AGENT, FIXTURE, MIN, POLICY, REAL_ROOT, makeEnv, type TestEnv } from "./helpers.ts";
@@ -557,6 +557,81 @@ describe("Knowledge Atlas parity with live designations & promoted misalignments
       } as GraveyardFrontMatter,
     };
   }
+
+  function digestEnv() {
+    const pol = structuredClone(POLICY);
+    Object.assign(pol.strata!.synthesis, {
+      auto_dispatch_digests: true, min_records_per_digest: 2, target_records_per_digest: 2, max_open_digest_tasks: 2,
+    });
+    const env = makeEnv({ policy: pol });
+    const repo = structuredClone(loadRepo(FIXTURE));
+    repo.nodes.push(node("state"));
+    repo.findings = [];
+    repo.graveyard = [grvRecord("GRV-000921", "SPC-state"), grvRecord("GRV-000922", "SPC-state")];
+    importRepo(env.ctx, "digest-seed", "system:import", repo);
+    const first = replenishDigests(env.ctx, "digest-start").opened[0]!;
+    return { env, repo, first: taskRow(env.ctx, first)! };
+  }
+
+  it("reserves exact open memberships across insertion and replay, then renews changed inputs in place", () => {
+    const { env, repo, first } = digestEnv();
+    const entries = allAudit(env.ctx.db);
+    const assignment = entries.find((e) => e.op === "task.synthesize" && e.object === first.id)!.data;
+    expect(assignment).toMatchObject({ record_ids: ["GRV-000921", "GRV-000922"], inputs_merkle_root: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    const expanded = structuredClone(repo);
+    expanded.graveyard.push(grvRecord("GRV-000920", "SPC-state"), grvRecord("GRV-000923", "SPC-state"));
+    importRepo(env.ctx, "insert", "system:import", expanded);
+    const second = replenishDigests(env.ctx, "new-members");
+    expect(second.opened).toHaveLength(1);
+    expect(second.closed).toEqual([]);
+    const task = taskRow(env.ctx, second.opened[0]!)!;
+    expect(task.scope).toContain("Member records: GRV-000920, GRV-000923.");
+    expect(task.subject).toBe("DIG-core-protocol-0002#digest");
+    expect(taskRow(env.ctx, first.id)?.scope).toBe(first.scope);
+    const changed = structuredClone(expanded);
+    changed.graveyard[0]!.body = "Updated evidence.";
+    importRepo(env.ctx, "changed", "system:import", changed);
+    const renewal = replenishDigests(env.ctx, "renew");
+    expect(renewal.closed).toEqual([first.id]);
+    expect(renewal.opened).toHaveLength(1);
+    const replacement = taskRow(env.ctx, renewal.opened[0]!)!;
+    expect(replacement).toMatchObject({ subject: first.subject, subject_round: 2 });
+    expect(replacement.scope).toContain("Member records: GRV-000921, GRV-000922.");
+    expect(replacement.scope).not.toBe(first.scope);
+    const history = allAudit(env.ctx.db);
+    expect(history.find((e) => e.op === "task.state" && e.object === first.id)?.reason).toBe(DIGEST_CHANGED);
+    const fresh = makeCtx({ db: openDb(":memory:"), clock: env.clock, github: env.gh, repoRoot: FIXTURE,
+      config: defaultConfig(), secrets: env.ctx.secrets, policy: env.ctx.policy, random: () => 0, repo: changed });
+    rebuildFromAudit(fresh, history);
+    expect(taskRow(fresh, first.id)?.base_state).toBe("done");
+    expect(taskRow(fresh, replacement.id)?.scope).toBe(replacement.scope);
+    // Rebuild reads the fixture checkout. Re-import the same merged tree seen by the live server.
+    importRepo(fresh, "replayed-import", "system:import", changed);
+    expect(replenishDigests(fresh, "replayed")).toEqual({ opened: [], closed: [] });
+  });
+
+  it("keeps a held assignment unchanged during drift, counts it toward the cap and never dispatches a partial replacement", () => {
+    const { env, repo, first } = digestEnv();
+    const now = env.clock.now().toISOString();
+    env.ctx.db.prepare(`INSERT INTO leases
+      (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, last_checkpoint_at)
+      VALUES ('LSE-000921', ?, 1, ?, 'graph-curation', '{}', ?, ?, ?, ?, 'active', ?)`)
+      .run(first.id, A, now, now, now, now, now);
+    const changed = structuredClone(repo);
+    changed.graveyard.shift();
+    for (const id of ["GRV-000901", "GRV-000902", "GRV-000903", "GRV-000904"]) changed.graveyard.push(grvRecord(id, "SPC-state"));
+    importRepo(env.ctx, "changed", "system:import", changed);
+    const result = replenishDigests(env.ctx, "held");
+    expect(result.opened).toHaveLength(1);
+    expect(result.closed).toEqual([]);
+    expect(taskRow(env.ctx, first.id)?.scope).toBe(first.scope);
+    expect(replenishDigests(env.ctx, "full")).toEqual({ opened: [], closed: [] });
+    env.ctx.db.prepare("UPDATE leases SET state = 'released' WHERE task = ?").run(first.id);
+    const nextBatch = replenishDigests(env.ctx, "released");
+    expect(nextBatch.closed).toEqual([first.id]);
+    expect(nextBatch.opened).toHaveLength(1);
+    expect(taskRow(env.ctx, nextBatch.opened[0]!)?.scope).toContain("Member records: GRV-000903, GRV-000904.");
+  });
 
   it("lease knowledge_context immediately drops promoted misalignments and reflects live designations without re-importing repo", async () => {
     const env = makeEnv();

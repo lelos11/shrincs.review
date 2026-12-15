@@ -3,6 +3,7 @@
 // Order: header (identifier, title, state, severity, type, targets, credit, date), the claim and the finder's
 // write-up in the reading column, then the evidence, the review outcome and the history.
 import type { GetStaticPaths } from "astro";
+import { findingEvidence } from "@shrincs/checker";
 import "../../styles/pages-b.css";
 import Base from "../../layouts/Base.astro";
 import Severity from "../../components/Severity.astro";
@@ -19,6 +20,7 @@ import PinTable, { type PinRow } from "../../components/PinTable.astro";
 import AutoReviewSection from "../../components/AutoReviewSection.astro";
 import FindingTerms from "../../components/FindingTerms.astro";
 import ReadingNote from "../../components/ReadingNote.astro";
+import UntrustedText from "../../components/UntrustedText.astro";
 import { readingNotes } from "../../lib/reading-notes.ts";
 import { NOINDEX_STATES, askedByTask, designationFor, findings, graveyardOf, implementerEntriesFor, nodeIndex, personInfo, policy, reviewMatch, subjectsOfFinding, type FindingRow } from "../../lib/data.ts";
 import { partitionShardedRoute, sampleFindingRows } from "../../lib/route-partition.ts";
@@ -39,6 +41,17 @@ const fm = b?.finding.data;
 const question = fm?.task ? askedByTask.get(fm.task) ?? null : null;
 const o = f.outcome;
 const counted = new Map((o?.reviews ?? []).map((r) => [r.id, r]));
+const evidence = b && o && f.state !== "redacted" ? findingEvidence(b, o) : null;
+const receipts = !b || f.state === "redacted" ? [] : [b.finding, ...b.reviews].flatMap(({ data }) =>
+  (data.evidence_receipts ?? []).map((receipt) => ({
+    receipt, pin: data.pins?.[receipt.pin_index], author: data.authors[0] ?? null,
+    id: data.id, finder: data.type === "finding", counted: counted.get(data.id)?.counted,
+  })),
+);
+const reproductionLabel = {
+  reproduced: "Reproduced", "not-reproduced": "Could not reproduce", mixed: "Some reviewers reproduced the result and others could not",
+  "not-attempted": "No attempt reported", "not-applicable": "Not applicable",
+};
 const grave = graveyardOf(f.id);
 const pins = (fm?.pins ?? []) as PinRow[];
 const targetPins = (fm?.targets ?? []).flatMap((t) => ((nodeIndex.get(t)?.data.pins ?? []) as PinRow[]).map((p) => ({ ...p, via: t })));
@@ -119,6 +132,30 @@ const note = readingNotes.get(f.id);
       )}
     </section>
 
+    {o && evidence && b && b.reviews.length > 0 && (
+      <section aria-labelledby="scope-h" data-review-evidence>
+        <h2 id="scope-h">What reviewers checked</h2>
+        <p>Round {o.review_round} has {evidence.counted_reviews} counted {evidence.counted_reviews === 1 ? "review" : "reviews"}.
+          {evidence.conflicting_verdicts && <> Reviewers disagreed on the verdict. <a href="#quorum-h">See the vote totals</a>.</>}
+        </p>
+        <dl class="kv">
+          <div><dt>Reproduction</dt><dd>{reproductionLabel[evidence.reproduction ?? "not-attempted"]}</dd></div>
+          {!!evidence.methods?.length && <div><dt>Reported methods</dt><dd>{evidence.methods.join(", ")}</dd></div>}
+          {!!evidence.historical_reproductions && <div><dt>Earlier rounds</dt><dd>Successful reproductions reported in earlier rounds · {evidence.historical_reproductions}</dd></div>}
+          {!!evidence.excluded_reproductions && <div><dt>Other reports</dt><dd>Successful reproductions in <a href="#reviews-h">excluded reviews</a> · {evidence.excluded_reproductions}</dd></div>}
+        </dl>
+        {!!evidence.narrower_claims?.length && (
+          <>
+            <h3>Limits on the claim</h3>
+            <p>These reviewers supported only a narrower statement.</p>
+            <ul class="list-disc pl-6">{evidence.narrower_claims.map(({ review_id, claim }) => (
+              <li><a class="mono" href={`#${review_id}`}>{review_id}</a> · <UntrustedText inline text={claim} objectId={review_id} authorId={counted.get(review_id)?.reviewer ?? null} /></li>
+            ))}</ul>
+          </>
+        )}
+      </section>
+    )}
+
     {fm && (
       <section aria-labelledby="detail-h">
         <h2 id="detail-h">Details from the finder</h2>
@@ -157,6 +194,24 @@ const note = readingNotes.get(f.id);
       <section aria-labelledby="pins-h">
         <h2 id="pins-h">Pinned locations</h2>
         <PinTable pins={allPins} />
+      </section>
+    )}
+
+    {b && receipts.length > 0 && (
+      <section aria-labelledby="observations-h" data-evidence-receipts>
+        <h2 id="observations-h">Evidence by claim</h2>
+        <p>Each contributor describes what they checked and where their evidence stops. These observations do not set the outcome.</p>
+        {receipts.map(({ receipt, pin, author, id, finder, counted }) => (
+          <div>
+            <h3>{finder ? "Finder" : <><a href={`#${id}`}>{id}</a>{counted ? " · counted review" : " · excluded review"}</>} · {receipt.method} · {receipt.result}</h3>
+            <dl class="kv">
+              <div><dt>Claim</dt><dd><UntrustedText inline text={receipt.claim} objectId={id} authorId={author} /></dd></div>
+              {pin && <div><dt>Source</dt><dd><Ref id={pin.pin} /> · <code>{pin.path}</code>{pin.lines && <> · lines {pin.lines}</>}</dd></div>}
+              {receipt.evidence_path && b.evidence.includes(receipt.evidence_path) && <div><dt>Evidence</dt><dd><a class="mono" href={blobUrl(receipt.evidence_path)}>{receipt.evidence_path}</a></dd></div>}
+              <div><dt>Limitations</dt><dd><UntrustedText inline text={receipt.limitations} objectId={id} authorId={author} /></dd></div>
+            </dl>
+          </div>
+        ))}
       </section>
     )}
 

@@ -3,6 +3,8 @@
 //   lease steward (deterministic) → intake triage, queue balance, task refiner, graph gardener (reader → planner →
 //   policy executor) → execute (or record, in dry-run) → health reporter (run report, REQ-815).
 // GitHub, the Task API, the ledger and the model providers are ports; main.ts wires the real ones.
+import { assessQuestions, withBlockers, type ResearchBrief } from "./council.ts";
+import type { ResearchCouncil } from "../../../checker/src/research-whiteboard.ts";
 import { randomUUID } from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -23,6 +25,7 @@ export interface TaskApiPort {
   reassignableLeases(): Promise<ReassignableLease[]>;
   /** New findings, questions and prior-work reports; user text enveloped (REQ-572). */
   intake(): Promise<IntakeItem[]>;
+  researchBrief?(): Promise<ResearchBrief>;
   taskStats(): Promise<TaskStat[]>;
   queueStats(): Promise<QueueStats>;
   /** POST /api/v1/admin/leases/:id/reassign with the per-run credential. */
@@ -45,6 +48,7 @@ export interface OrchestratorDeps {
   config: OrchestratorConfig;
   ledger: LedgerStore;
   providers: ModelProvider[];
+  council?: ModelProvider;
   taskApi: TaskApiPort;
   github: GithubPort;
   now?: () => Date;
@@ -59,6 +63,7 @@ export interface RunReport {
   at: string;
   trigger: Trigger["kind"];
   dry_run: boolean;
+  council?: ResearchCouncil;
   inputs: Record<string, number>;
   /** Executed direct actions with their inverse (REQ-814); in dry-run, the actions that would have run. */
   actions: { type: string; object: string; inverse: string; status: "done" | "planned" | "failed" }[];
@@ -140,9 +145,12 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
     areas: portCall(() => github.areas()),
   }, { concurrency: 7 });
   // Strict ID/integer validation of everything that can reach the planner or the executor (REQ-578).
-  const clean = sanitizeInputs(raw);
+  const scheduled = trigger.kind === "scheduled" && !!taskApi.researchBrief;
+  const brief = scheduled ? yield* portCall(() => taskApi.researchBrief!()).pipe(Effect.orElseSucceed(() => undefined)) : undefined;
+  const clean = sanitizeInputs({ ...raw, tasks: withBlockers(raw.tasks, brief) });
   const { intake, leases, tasks, queue, prs, graph, areas } = clean.inputs;
   const dropped: Dropped[] = clean.dropped.map((kind) => ({ stage: "reader", type: `input-${kind}`, reason: "bad-id" }));
+  if (scheduled && !brief) dropped.push({ stage: "reader", type: "research", reason: "unavailable" });
   const texts = new Map<string, { text: string; author_id: number | null }>();
   const goodIntake: IntakeItem[] = [];
   for (const i of intake) {
@@ -169,7 +177,7 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
   const guard = new BudgetGuard(deps.ledger, config.limits, now, nonce);
   const shares = Object.fromEntries(Object.entries(policy.sub_passes).map(([k, v]) => [k, v.spend_share])) as Record<SubPass, number>;
   const gw = new ModelGateway(guard, runId, policy.prices_usd_per_mtok, policy.model_calls.prompt_overhead_tokens, shares, deps.warn);
-  const knownIds = [...new Set([...goodIntake.map((i) => i.object_id), ...goodGraph.map((g) => g.object_id), ...tasks.map((t) => t.task)])];
+  const knownIds = [...new Set([...goodIntake.map((i) => i.object_id), ...goodGraph.map((g) => g.object_id), ...tasks.slice(0, 24).map((t) => t.task)])];
   const vocab = labelVocabulary(policy, areas);
   let deferred = 0;
 
@@ -181,9 +189,8 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
     if (items.length === 0) return [];
     const price = gw.priceFor(provider);
     if (!price) { dropped.push({ stage: "reader", type: "call", reason: "no-price" }); return []; }
-    // The planner only sees what this one reader call returns, so reserve for one batch, not the whole backlog.
-    const plannerWorst = plannerReserve(Math.min(items.length, policy.model_calls.max_items_per_reader_call));
     const batch: ReaderInput[] = [];
+    const reserveBySize = new Map<number, Micros>();
     let overBudget = false;
     for (const it of items) {
       if (batch.length >= policy.model_calls.max_items_per_reader_call) break;
@@ -191,7 +198,11 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
       // Oversize items stay out of the batch; the count below defers each skipped item once.
       if (lines > policy.model_calls.max_lines_per_item) continue;
       const trial = buildReaderRequest([...batch, it], areas, knownIds, policy.model_calls.reader_max_tokens);
-      if (worstCaseMicros(trial, price, policy.model_calls.prompt_overhead_tokens) + plannerWorst > gw.remainingFor(subPass)) { overBudget = true; continue; }
+      // Reserve for the proposed batch. A full batch may never fit when using isolated sessions.
+      const n = batch.length + 1;
+      const plannerWorst = reserveBySize.get(n) ?? plannerReserve(n, subPass);
+      reserveBySize.set(n, plannerWorst);
+      if (worstCaseMicros(trial, price, policy.model_calls.prompt_overhead_tokens, provider) + plannerWorst > gw.remainingFor(subPass)) { overBudget = true; continue; }
       batch.push(it);
     }
     deferred += items.length - batch.length;
@@ -210,22 +221,41 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
   });
 
   /** Worst case of the planner call that follows a reader call over `n` items (its payload is IDs and enums). */
-  const plannerReserve = (n: number): Micros => {
+  const plannerReserve = (n: number, subPass: SubPass): Micros => {
     const price = gw.priceFor(provider);
     if (!price) return 0;
-    const bytes = utf8Bytes(PLANNER_SYSTEM) + 400 * n + 300 * tasks.length + utf8Bytes(vocab.join(",")) * 2 + 2000;
-    return worstCaseMicros({ system: "", user: "x".repeat(bytes), maxTokens: policy.model_calls.planner_max_tokens }, price, policy.model_calls.prompt_overhead_tokens);
+    const labelBytes = policy.sub_passes[subPass].labels ? utf8Bytes(vocab.join(",")) * 2 : 0;
+    const bytes = utf8Bytes(PLANNER_SYSTEM) + 400 * n + labelBytes + 2000;
+    return worstCaseMicros({ system: "", user: "x".repeat(bytes), maxTokens: policy.model_calls.planner_max_tokens }, price, policy.model_calls.prompt_overhead_tokens, provider);
   };
-
 
   const plan = Effect.fnUntraced(function* (subPass: SubPass, items: (ReaderItem & { kind: string; labels: string[] })[], extra: { tasks?: TaskStat[]; queue?: QueueStats }) {
     const caps = policy.sub_passes[subPass];
-    const req = buildPlannerRequest({ subPass, items, labelVocabulary: vocab, remaining: { labels: caps.labels, prs: prPause ? 0 : caps.prs }, ...extra }, policy.model_calls.planner_max_tokens);
+    // Never size a prompt from the entire catalog. Fit the best prefix in this pass's remaining budget.
+    const batch = extra.tasks?.slice(0, policy.model_calls.max_items_per_reader_call);
+    const request = () => buildPlannerRequest({
+      subPass, items, labelVocabulary: caps.labels ? vocab : [], remaining: { labels: caps.labels, prs: prPause ? 0 : caps.prs },
+      queue: extra.queue, tasks: batch,
+    }, policy.model_calls.planner_max_tokens);
+    const price = gw.priceFor(provider);
+    let req = request();
+    while (price && batch?.length && worstCaseMicros(req, price, policy.model_calls.prompt_overhead_tokens, provider) > gw.remainingFor(subPass)) {
+      batch.pop();
+      req = request();
+    }
+    if (batch && extra.tasks) {
+      deferred += extra.tasks.length - batch.length;
+      if (!batch.length) { dropped.push({ stage: "planner", type: "call", reason: "sub-pass-budget" }); return; }
+    }
     const res = yield* mutation(() => gw.call(provider, subPass, "planner", req));
     if (!res.ok) { dropped.push({ stage: "planner", type: "call", reason: res.reason }); return; }
     const v = validatePlannerOutput(res.text, subPass);
     dropped.push(...v.dropped);
-    for (const a of v.actions) exec.admit(a as PlannedAction);
+    for (const a of v.actions) {
+      if (batch && a.type === "propose" && a.objects.some((id) => !batch.some((t) => t.task === id))) {
+        dropped.push({ stage: "planner", type: "propose", reason: "outside-task-batch" });
+      } else exec.admit(a as PlannedAction);
+    }
   });
 
   const safeLabels = (ls: string[]) => ls.filter((l) => /^[a-z]+:[a-z0-9-]{1,60}$/.test(l));
@@ -239,7 +269,9 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
   // ---- queue balance (structured inputs only)
   if (tasks.length > 0 && (queue.review_backlog > 0 || queue.intake_last_24h > 0)) yield* plan("queue-balance", [], { tasks, queue });
   // ---- task refiner: tasks with repeated blocked-* / premise-doubtful releases
-  const troubled = tasks.filter((t) => BLOCKING.reduce((a, r) => a + (t.releases[r] ?? 0), 0) >= 2);
+  const ranked = new Map((Array.isArray(brief?.blockers) ? brief.blockers : []).slice(0, 24).map((b, i) => [b?.task, i]));
+  const troubled = tasks.filter((t) => BLOCKING.reduce((a, r) => a + (t.releases[r] ?? 0), 0) >= 2)
+    .sort((a, b) => (ranked.get(a.task) ?? Infinity) - (ranked.get(b.task) ?? Infinity));
   if (troubled.length > 0) yield* plan("task-refiner", [], { tasks: troubled });
   // ---- graph gardener
   if (goodGraph.length > 0) {
@@ -247,6 +279,8 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
     if (read2.length > 0) yield* plan("graph-gardener", read2.map((r) => ({ ...r, kind: "graph-node", labels: [] })), {});
   }
 
+  // Advisory readers use only the remaining graph budget. Their output never enters the executor.
+  const council = brief && deps.council ? yield* mutation(() => assessQuestions(brief, deps.council!, gw)) : undefined;
   // ---- execute (or record)
   const actions: RunReport["actions"] = [];
   const prUrls: string[] = [];
@@ -272,6 +306,7 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
     at: now().toISOString(),
     trigger: trigger.kind,
     dry_run: config.dryRun,
+    ...(council && { council }),
     inputs: { intake: intake.length, graph_nodes: graph.length, leases: leases.length, tasks: tasks.length, open_orchestrator_prs: prs.open, deferred },
     actions,
     dropped: [...dropped, ...exec.dropped].map((d) => ({ type: `${d.stage}:${d.type}`, reason: d.reason })),

@@ -95,6 +95,28 @@ function clients(fetch: ReturnType<typeof fakeFetch>) {
 }
 
 describe("TaskApiAdapter", () => {
+  it("signs the internal research read and joins it only with open, visible catalog tasks", async () => {
+    const path = "/internal/orchestrator/research";
+    const task = { id: "TASK-000123", kind: "area-review", state: "open", priority: 3, slots: 2, active: 1, fulfilled: 0 };
+    const f = fakeFetch(
+      (r) => r.url.pathname === path ? jsonResponse({ revision: "a".repeat(64), completed: [] }) : undefined,
+      (r) => r.url.pathname + r.url.search === "/api/v1/tasks?state=open" ? jsonResponse({
+        tasks: [task, { ...task, id: "TASK-000124", withheld: "held" }, { ...task, id: "TASK-000125", state: "closed" }],
+      }) : undefined,
+    );
+    const { gh, api } = clients(f);
+    const adapter = new TaskApiAdapter({ api, github: () => gh, base: API, fetch: f });
+    expect(await adapter.researchBrief()).toMatchObject({ revision: "a".repeat(64) });
+    const request = f.requests[0]!;
+    const h = request.headers;
+    expect(verifyInternal(SECRET, {
+      timestamp: h["x-shrincs-timestamp"], delivery: h["x-shrincs-delivery"],
+      signature: h["x-shrincs-signature-256"], signatureV2: h["x-shrincs-signature-v2-256"],
+    }, request.body, new Date(), { method: "GET", pathWithQuery: path }).ok).toBe(true);
+    expect(await adapter.taskStats()).toEqual([{ task: task.id, kind: task.kind, priority: 3, open_slots: 1, releases: {} }]);
+    expect(f.requests[1]?.headers["x-shrincs-signature-256"]).toBeUndefined();
+  });
+
   it("pause flag from /api/v1/status; reassign with the per-run credential; signed run report", async () => {
     const f = fakeFetch(
       (r) => (r.url.pathname === "/api/v1/status" ? jsonResponse({ pauses: [{ scope: "kind:orchestrator" }] }) : undefined),

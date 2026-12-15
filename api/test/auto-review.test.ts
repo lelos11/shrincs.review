@@ -88,6 +88,30 @@ describe("auto-review queue and backfill", () => {
 });
 
 describe("auto-review designation", () => {
+  it("stores conflicting citation counts from the panel while ignoring model-authored counts", async () => {
+    const s = setup();
+    const [job] = await queueAndDispatch(s, "finding");
+    expect(job!.citations.length).toBeGreaterThan(1);
+    const panel = ["supports", "contradicts"].map((check, i) => {
+      const citations = job!.citations.map(({ pin, path, lines }) => ({
+        pin, path, lines, check, panel_counts: { supports: 7, contradicts: 1, "not-found": 0 },
+      }));
+      const text = verdict(job!, { citations });
+      const parsed = parseAutoReviewOutput(text, "finding", job!.citations);
+      expect(parsed.ok && parsed.value.citations[0]?.panel_counts).toBeUndefined();
+      return { provider: { ...stub([text]), model: `reviewer-${i}` }, price: PRICE };
+    });
+    await handle(job!, {
+      panel, fetchText: async (url) => url.endsWith(job!.citations[0]!.path) ? null : "line\n".repeat(4000), log: () => {},
+      report: async (ev) => { applyResult(s.env.ctx, ev, "test"); },
+    });
+    const [d] = allDesignations(s.env.ctx);
+    expect(d?.citations[0]).toMatchObject({ check: "not-found" });
+    expect(d?.citations[0]).not.toHaveProperty("panel_counts");
+    expect(d?.citations[1]).toMatchObject({ check: "contradicts", panel_counts: { supports: 1, contradicts: 1, "not-found": 0 } });
+    expect(outcome(s.env).state).toBe("accepted");
+  });
+
   it("valid + medium decides the outcome and posts the ledger", async () => {
     const s = setup();
     const [job] = await queueAndDispatch(s, "finding");

@@ -1,0 +1,7 @@
+{
+  "variants": [
+    { "id": "operations", "body": { "inferenceConfig": { "maxTokens": 1024 } } },
+    { "id": "council", "body": { "inferenceConfig": { "maxTokens": 256 } } },
+    { "id": "review", "body": { "inferenceConfig": { "maxTokens": 16000 } } }
+  ]
+}

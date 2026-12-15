@@ -1,5 +1,6 @@
 // The live-state snapshot the task API exports (REQ-604, REQ-612, REQ-1303) and the site renders.
 // Contract between api/ (producer: GET /api/v1/snapshot and data/api-manifest.json) and site/ (consumer at build time).
+import type { ResearchBoard, ResearchCouncil } from "./research-whiteboard.ts";
 import type { Envelope } from "./envelope.ts";
 import type { FollowUpView } from "./follow-ups.ts";
 import type { AgentDeclaration, FindingState, Severity, Tier, TaskState } from "./model.ts";
@@ -142,7 +143,9 @@ export interface SnapshotOrchestratorRun {
   id: string;
   at: string;
   inputs: Record<string, number>;
-  actions: { type: string; object: string; inverse: string }[];
+  actions: { type: string; object: string; inverse: string; status?: "planned" | "done" | "failed" }[];
+  dry_run?: boolean;
+  council?: ResearchCouncil;
   dropped: { type: string; reason: string }[];
   prs: string[];
   spend_usd: number;
@@ -189,6 +192,7 @@ export interface ApiSnapshot {
   people: SnapshotPerson[];
   intake: SnapshotIntake[];
   orchestrator_runs: SnapshotOrchestratorRun[];
+  research?: ResearchBoard;
   /** Derived follow-up leads from the last imported main (ADR 0016). Additive; absent in older snapshots. */
   follow_ups?: SnapshotFollowUp[];
   /** Implementer roster and add-only entries (ADR 0025). Public; additive; absent in older snapshots. */
@@ -242,7 +246,7 @@ export interface SnapshotDesignation {
   severity: string | null;
   confidence: number;
   duplicate_of: string | null;
-  citations: { pin: string; path: string; lines?: string; check: string; note?: string }[];
+  citations: { pin: string; path: string; lines?: string; check: string; note?: string; panel_counts?: Record<"supports" | "contradicts" | "not-found", number> }[];
   reasoning: string;
   model: string;
   cost_usd: number;

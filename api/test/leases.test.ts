@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { isEnvelope, type Tier } from "@shrincs/checker";
 import { setControl } from "../src/controls.ts";
-import { declaredFamilies, familyClash, modelFamily, needsReviewId, parseAgent } from "../src/leases.ts";
+import { declaredFamilies, familyClash, leaseRow, modelFamily, needsReviewId, parseAgent, workPacket } from "../src/leases.ts";
+import { callTool } from "../src/mcp/tools.ts";
 import { refreshTier } from "../src/people.ts";
 import { AGENT, LEGACY_POLICY, MIN, POLICY, makeEnv, type TestEnv } from "./helpers.ts";
 
@@ -80,11 +81,31 @@ describe("leasing", () => {
     setTier(env, 9001, "T2");
     const reviewer = await contributor(env, 301, "rev");
     setTier(env, 301, "T2");
+    env.ctx.db.prepare("INSERT INTO notes (lease, task, author, type, content, at) VALUES ('LSE-999991', 'TASK-900001', 456, 'outcome', 'Previous opinion', ?)").run(env.clock.now().toISOString());
     // finder: own work excluded -> gets a research task instead
     const own = (await (await env.req("POST", "/api/v1/leases/next", { token: finder, body: { agent: AGENT } })).json()) as Record<string, any>;
     expect(own.task.kind).not.toBe("finding-review");
     const ok = (await (await env.req("POST", "/api/v1/leases/next", { token: reviewer, body: { agent: AGENT } })).json()) as Record<string, any>;
     expect(ok.task.kind).toBe("finding-review");
+    expect(ok.knowledge_context).toMatchObject({ view: "independent", comparison: { tool: "context_pack", args: { target: "FND-000001" } } });
+    expect(ok.research_method).toMatchObject({ id: "independent-review", optional: true });
+    expect(ok.knowledge_context.mcp_curl_example).toContain('"review_subject":"FND-000001"');
+    expect(ok.knowledge_context.recommended_mcp_calls).toHaveLength(4);
+    for (const { tool, args } of ok.knowledge_context.recommended_mcp_calls) {
+      expect(JSON.parse(callTool(env.ctx, tool, args))).toMatchObject({ view: "independent" });
+    }
+    expect(ok.notes).toEqual([]);
+    expect(ok).not.toHaveProperty("recent_outcomes");
+    expect(JSON.stringify(ok)).not.toContain("Previous opinion");
+    const pulse = await env.req("POST", `/api/v1/leases/${ok.lease.id}/heartbeat`, { token: reviewer, body: { cursor: 0 } });
+    expect(await pulse.json()).toMatchObject({ notes: [], cursor: 0, signal: "continue" });
+    for (const suffix of ["escalation", "second-look"]) {
+      env.ctx.db.prepare("UPDATE tasks SET subject = ?, scope = ?, title = ? WHERE id = ?")
+        .run(`FND-000001#${suffix}`, `Review requested for ${suffix}`, suffix, ok.task.id);
+      const routed = workPacket(env.ctx, leaseRow(env.ctx, ok.lease.id)!);
+      expect(routed.task).toMatchObject({ id: ok.task.id, subject: "FND-000001", review_round: 1 });
+      expect(JSON.stringify(routed)).not.toContain(suffix);
+    }
     expect(ok.reserved_ids[0]).toMatch(/^REV-/);
     expect(isEnvelope(ok.subject.finding.claim)).toBe(true);
     expect(isEnvelope(ok.subject.finding.body)).toBe(true);
@@ -100,6 +121,30 @@ describe("leasing", () => {
     const boundaries = new Set<string>();
     JSON.stringify(ok, (_k, v) => (isEnvelope(v) ? (boundaries.add(v.boundary), v) : v));
     expect([...boundaries]).toEqual([ok.boundary]); // one per-response boundary
+  });
+
+  it("returns the latest three closed outcomes across the note page boundary and excludes ongoing attempts", async () => {
+    const env = makeEnv({ policy: LEGACY_POLICY });
+    const token = await contributor(env, 390, "next-holder");
+    const at = env.clock.now().toISOString();
+    const expires = new Date(env.clock.now().getTime() + 60 * MIN).toISOString();
+    const lease = env.ctx.db.prepare(`INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, last_checkpoint_at)
+      VALUES (?, 'TASK-000001', 1, 456, 'area-review', '{}', ?, ?, ?, ?, ?, ?)`);
+    const note = env.ctx.db.prepare("INSERT INTO notes (lease, task, author, type, content, at) VALUES (?, 'TASK-000001', 456, ?, ?, ?)");
+    for (let i = 0; i <= 4; i++) {
+      const id = `LSE-99000${i}`;
+      lease.run(id, at, at, expires, expires, i === 4 ? "active" : "released", at);
+      if (!i) for (let j = 0; j < 101; j++) note.run(id, "progress", "Progress", at);
+      note.run(id, "outcome", "Earlier", at);
+      note.run(id, "outcome", `Last observation ${i}`, at);
+    }
+    const res = await env.req("POST", "/api/v1/leases/claim", { token, body: { agent: AGENT, task: "TASK-000001" } });
+    expect(res.status).toBe(200);
+    const result = await res.json() as { boundary: string; notes: unknown[]; recent_outcomes: { total: number; items: { lease: string; content: unknown }[] } };
+    expect(result.notes).toHaveLength(100);
+    expect(result.recent_outcomes.total).toBe(4);
+    expect(result.recent_outcomes.items.map((i) => i.lease)).toEqual(["LSE-990003", "LSE-990002", "LSE-990001"]);
+    expect(result.recent_outcomes.items[0]?.content).toMatchObject({ _untrusted: true, boundary: result.boundary, content: expect.stringContaining("Last observation 3") });
   });
 
   it("one-way exclusion: >=2 reviews of the same author in 30 days", async () => {

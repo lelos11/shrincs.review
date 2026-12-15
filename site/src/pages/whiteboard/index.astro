@@ -1,0 +1,130 @@
+---
+import { BLOCKER_DAYS, COUNCIL_ROLES, EVIDENCE_METHODS, digestReadiness, questionEvidence, recentCouncil } from "@shrincs/checker";
+import Base from "../../layouts/Base.astro";
+import SnapshotNote from "../../components/SnapshotNote.astro";
+import Time from "../../components/Time.astro";
+import UntrustedText from "../../components/UntrustedText.astro";
+import { knowledgeAtlas, recordHref } from "../../lib/atlas.ts";
+import { AREA_NAME } from "../../lib/atlas-view.ts";
+import { envelopeText, snapshot, snapshotMissing } from "../../lib/data.ts";
+
+// All joins happen once at publish time. Do not mix a shortlist from an older baseline with current evidence.
+const board = !snapshotMissing && snapshot.research?.baseline === knowledgeAtlas.baseline ? snapshot.research : undefined;
+const coverage = digestReadiness(knowledgeAtlas);
+const related = board && questionEvidence(board, knowledgeAtlas);
+const council = board ? recentCouncil(board, snapshot.orchestrator_runs, new Date(snapshot.generated_at)) : [];
+const checks = {
+  "clarify-scope": "Clarify the claim",
+  "check-assumptions": "Check assumptions",
+  "compare-revisions": "Compare revisions",
+  "seek-controls": "Seek a matched control",
+  "check-prior-work": "Compare prior work",
+};
+const methods = new Map(EVIDENCE_METHODS.map((method) => [method, 0]));
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+let reviewed = 0;
+let withMethods = 0;
+let narrower = 0;
+let mixed = 0;
+for (const { kind, evidence_summary: s } of knowledgeAtlas.records.values()) {
+  if (kind !== "finding" || !s?.counted_reviews) continue;
+  reviewed++;
+  if (s.narrower_claims?.length) narrower++;
+  if (s.reproduction === "mixed") mixed++;
+  if (s.methods?.length) withMethods++;
+  for (const m of s.methods ?? []) methods.set(m, (methods.get(m) ?? 0) + 1);
+}
+---
+<Base title="Research whiteboard" description="Open questions, conflicting evidence and gaps in the published review, assembled for maintainers.">
+  <header class="page-head">
+    <h1>Research whiteboard</h1>
+    <p class="lede">Which questions deserve attention next? This view for maintainers brings together open work, evidence on the same targets and recurring blockers.</p>
+    <p class="note">The server rebuilds this page at publication. The <a href="/board/">task queue</a> still controls assignments. <a href="/questions/">Browse all questions</a>.</p>
+    <SnapshotNote />
+  </header>
+  <section class="section" aria-labelledby="shortlist">
+    <div class="section-head">
+      <h2 id="shortlist">Questions to pursue</h2>
+      {board && <p>{board.questions.length} of {board.eligible} eligible · {board.baseline}</p>}
+    </div>
+    {!board ? <p class="empty">The publisher has no matching research snapshot for this baseline. The question list and blocker counts are unavailable.</p> : (
+      <>
+        <p class="note">Each target gets one turn before another question on that target. Within each turn, higher priority comes first, then the oldest available task and its ID. {board.omitted} open research tasks in the active window were set aside.</p>
+        {board.questions.length === 0 ? <p class="empty">No available questions in this snapshot.</p> :
+          <ol class="questions" role="list">
+            {board.questions.map((q, index) => {
+              const e = related!.get(q.task)!;
+              const text = q.text?.object_id === q.task ? envelopeText(q.text) : null;
+              const views = council.filter((a) => a.selection?.task === q.task);
+              const link = /^(ASK-|LEAD-|QST-)/.test(q.source) ? q.source : q.task;
+              return <li id={q.task}>
+                <span class="rank" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
+                <div>
+                  <h3><a href={recordHref(link)}>{link}</a></h3>
+                  <p class="excerpt">{text ? <UntrustedText text={text} objectId={q.task} authorId={null} plain inline /> : "Question text unavailable."}</p>
+                  <p class="meta">Priority {q.priority} · available <Time iso={q.available_at} /></p>
+                  {q.targets.length > 0 && <p class="targets">{q.targets.map((id) => <a class="mono" href={recordHref(id)}>{id}</a>)}</p>}
+                </div>
+                <div class="side">
+                  <strong>On the same targets</strong>
+                  <p>{count(e.accepted, "accepted finding")} · {count(e.verified, "verified check")} · {count(e.disputed, "disputed check")} · {e.mixed} with conflicting reviews</p>
+                  {e.examples.length > 0 && <p class="targets">{e.examples.map((id) => <a class="mono" href={recordHref(id)}>{id}</a>)}</p>}
+                  {views.map((a) => <p class="advice">{checks[a.selection!.reason]} · {a.role}</p>)}
+                </div>
+              </li>;
+            })}
+          </ol>}
+        <p class="note" data-council>{council.length} of {COUNCIL_ROLES.length} council perspectives available for this list in the preceding 24 hours. The optional server readers see short question excerpts. Their suggestions carry no votes or points. Related records can cover different revisions. <a href="/orchestrator/">See run reports</a>.</p>
+      </>
+    )}
+  </section>
+  {board && <section class="section" aria-labelledby="blockers">
+    <div class="section-head"><h2 id="blockers">Recurring blockers</h2><p>{board.blockers.length} of {board.blocked} tasks</p></div>
+    <p class="note">At least two different holders stopped in the past {BLOCKER_DAYS} days. A holder counts once overall and once per reason. {board.flagged} otherwise available research tasks carry a flag.</p>
+    {board.blockers.length === 0 ? <p class="empty">No available tasks reached the threshold.</p> :
+      <div class="table-scroll" role="region" aria-label="Blocked work" tabindex="0">
+        <table><thead><tr><th scope="col">Task</th><th scope="col">Holders</th><th scope="col">Tool missing</th><th scope="col">Knowledge gap</th><th scope="col">Premise in doubt</th></tr></thead>
+          <tbody>{board.blockers.map((b) => <tr>
+            <th scope="row"><a href={recordHref(b.task)}>{b.task}</a></th><td>{b.holders}</td>
+            <td>{b.releases["blocked-tool"]}</td><td>{b.releases["blocked-knowledge"]}</td><td>{b.releases["premise-doubtful"]}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+  </section>}
+  <section class="section" aria-labelledby="coverage">
+    <div class="section-head"><h2 id="coverage">Where summaries need work</h2><p><a href="/atlas/">Explore the Atlas</a></p></div>
+    <p class="note">Count each record once per area. A record can appear in several digests. The last two columns show possible batches before the server checks active reservations and capacity.</p>
+    <div class="table-scroll" role="region" aria-label="Digest coverage by area" tabindex="0">
+      <table><thead><tr><th scope="col">Area</th><th scope="col">Covered / eligible</th><th scope="col">In multiple digests</th><th scope="col">Uncovered</th><th scope="col">New batches</th><th scope="col">Refreshes</th></tr></thead>
+        <tbody>{coverage.map((row) => <tr>
+          <th scope="row">{AREA_NAME[row.stratum]}</th><td>{row.published_records} / {row.eligible_records}</td>
+          <td>{row.overlapping_records}</td><td>{row.uncovered_records}</td><td>{row.ready_new_digests}</td><td>{row.ready_refreshes}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+  </section>
+  <section class="section" aria-labelledby="methods">
+    <h2 id="methods">What reviewers checked</h2>
+    <p>Across {count(reviewed, "finding")} with counted reviews, reviewers supported a narrower claim in {narrower} and reported conflicting reproduction results in {mixed}. They supplied structured evidence for {count(withMethods, "finding")}.</p>
+    <p class="note">Count a method once per finding. Older reviews may describe checks only in prose. These counts describe how reviewers report their work.</p>
+    <ul class="methods" role="list">{[...methods].map(([name, n]) => <li>{name} <strong>{n}</strong></li>)}</ul>
+  </section>
+</Base>
+<style>
+  .questions { list-style: none; margin: 20px 0; padding: 0; max-width: none; border-top: 2px solid var(--color-ink); }
+  .questions li { display: grid; grid-template-columns: 2em minmax(0, 1fr) minmax(14em, 30%); align-items: start; gap: 10px 22px; padding: 22px 0; border-bottom: 1px solid var(--color-line); overflow-wrap: anywhere; }
+  .questions h3, .questions p { margin: 0; }
+  .questions h3, .rank { font: 600 15px/1.6 var(--font-mono); }
+  .rank { color: var(--color-accent-text); }
+  .questions .excerpt { white-space: pre-line; margin: 8px 0 12px; }
+  .meta, .side, .targets { font-size: 15px; color: var(--color-muted); line-height: 1.55; }
+  .side strong { color: var(--color-ink); }
+  .questions .targets { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .questions .advice { margin-top: 12px; padding-left: 10px; border-left: 3px solid var(--color-accent); color: var(--color-ink); }
+  .methods { display: flex; flex-wrap: wrap; list-style: none; gap: 12px 24px; padding: 0; }
+  .methods li { font-family: var(--font-mono); font-size: 15px; }
+  @media (max-width: 760px) {
+    .questions li { grid-template-columns: 1.5em minmax(0, 1fr); column-gap: 8px; }
+    .side { grid-column: 2; }
+  }
+</style>

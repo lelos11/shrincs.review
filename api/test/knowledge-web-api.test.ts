@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isEnvelope, type FindingOutcome, type PointsPolicy } from "@shrincs/checker";
+import { decisionRec, spcRec } from "../../checker/test/fixtures.ts";
 import { all } from "../src/db.ts";
 import { misalignmentFindingOriginCredit } from "../src/graveyard-mission.ts";
 import { settleLedger } from "../src/settle.ts";
@@ -32,6 +33,42 @@ describe("Knowledge Web in lease work packets, MCP, and ledger settlement", () =
     expect(isEnvelope(pkt.knowledge_context.topics[0]?.title)).toBe(true);
     expect(pkt.knowledge_context.recommended_mcp_calls.map((c) => c.tool)).toContain("topic_synthesis");
     expect(pkt.knowledge_context.recommended_mcp_calls.map((c) => c.tool)).toContain("lineage_tree");
+  });
+
+  it("partitions topic evidence before capping and keeps reported null results distinct from verified ones", () => {
+    const env = makeEnv();
+    const repo = structuredClone(env.ctx.repo!);
+    repo.nodes.push(spcRec("state"));
+    const finding = structuredClone(repo.findings[0]!);
+    finding.finding.data.id = "FND-000456";
+    finding.decisions.push(decisionRec("FND-000456", { outcome: "accepted", verified_severity: "medium" }));
+    repo.findings.push(finding);
+    for (const id of ["GRV-000456", "GRV-000457"]) {
+      repo.graveyard.push({
+        path: `graveyard/${id}.md`, body: "Null result.",
+        data: {
+          id, type: "graveyard", title: "A bounded check", summary: "No discrepancy.", authors: [8801],
+          agent: finding.finding.data.agent, created: "2026-12-12", updated: "2026-12-12", license: "MIT",
+          kind: "null-result", subject: "SPC-state", reason_code: "claim-survived",
+          what_was_tried: "Checks ".repeat(100), where_it_broke: "Stopped after 20 iterations.",
+          ...(id === "GRV-000457" ? { promoted_to_finding: "FND-000456" } : {}),
+        },
+      });
+    }
+    env.ctx.repo = repo;
+    const args = { target: "SPC-state", per_section: 1 };
+    const topic = JSON.parse(callTool(env.ctx, "topic_synthesis", args));
+    expect(topic).toMatchObject({
+      availability: "partial", what_breaks: { total: 2 }, pending_findings: { total: 1 },
+      confirmed_discrepancies: { total: 1, items: [{ id: "FND-000456" }] },
+      verified_invariants: { total: 0 }, reported_null_results: { total: 1 }, superseded_null_results: { total: 1 },
+      what_holds: { total: 1, items: [{
+        id: "GRV-000456", evidence_summary: { group: "reported" }, boundary_truncated_fields: ["what_was_tried"],
+        boundary_tested: { _untrusted: true, content: expect.stringContaining("Stopped after 20 iterations.") },
+      }] },
+    });
+    const pack = JSON.parse(callTool(env.ctx, "context_pack", args));
+    expect(pack).toMatchObject({ availability: "partial", prior_findings: { total: 2, omitted: 1 }, null_results: { total: 2, omitted: 1 } });
   });
 
   it("serves segregated 4-stratum atlas_map, topic_synthesis, and lineage_tree on the real repo", () => {

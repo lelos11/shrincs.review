@@ -925,7 +925,9 @@ export function applyResult(ctx: Ctx, ev: Record<string, unknown>, requestId: st
   }
   // Re-validate here: the API does not trust the Lambda's parse any more than the model's output.
   const cits = Array.isArray(ev.input_citations) ? (ev.input_citations as CitationRef[]) : [];
-  const parsed = parseAutoReviewOutput(JSON.stringify(ev.result ?? null), j.kind, cits);
+  // Only this signed callback supplies a panel size. Older results and single-model jobs carry no split votes.
+  const panelSize = typeof ev.model === "string" ? ev.model.split("+").filter(Boolean).length : 0;
+  const parsed = parseAutoReviewOutput(JSON.stringify(ev.result ?? null), j.kind, cits, panelSize);
   if (!parsed.ok) {
     failJob(ctx, j, `result failed validation: ${parsed.error}`, "auto-review-failed", cost);
     ctx.autoReview?.onResult?.();

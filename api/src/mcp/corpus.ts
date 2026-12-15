@@ -12,7 +12,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { Ctx } from "../context.ts";
 import { runSqlRead } from "../sqlite-reads.ts";
-import { deriveCtx } from "../tasks.ts";
+import { deriveCtx, memoizedReads } from "../tasks.ts";
 
 /** Kinds the MCP tools filter on. `node` covers the curated graph (SPC, CON, COD, IMP, QST, EXP, PRF, TVS, ADP). */
 export const ENTRY_KINDS = ["finding", "review", "decision", "lead", "follow-up", "graveyard", "coverage", "task", "node", "pin"] as const;
@@ -328,7 +328,8 @@ function build(ctx: Ctx, repo: RepoContent): Corpus {
   const incoming = new Map<string, Set<string>>(base.incoming);
   const clonedIncoming = new Set<string>();
 
-  const derived = deriveAll(repo, deriveCtx(ctx, repo));
+  const assessment = memoizedReads(deriveCtx(ctx, repo));
+  const derived = deriveAll(repo, assessment);
   const outcomes = new Map(derived.findings.map((o) => [o.id, o]));
 
   // Bulk-fetch synthetic follow-up tasks, repo task states, and designations in three SQLite queries instead of N+1 per-record queries.
@@ -431,6 +432,7 @@ function build(ctx: Ctx, repo: RepoContent): Corpus {
 
   const atlas = buildKnowledgeAtlas(repo, {
     policy: ctx.policy,
+    ctx: assessment,
     outcomes: derived.findings,
     nodeStatuses: derived.nodes,
     followUps: base.followUps,

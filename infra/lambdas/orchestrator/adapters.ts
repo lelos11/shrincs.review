@@ -13,6 +13,7 @@ import { GitHubClient, type GhPull } from "../lib/github.ts";
 import { httpAttempt, runHttpClient } from "../lib/http-attempt.ts";
 import type { FetchLike } from "../lib/ports.ts";
 import { TaskApiClient } from "../lib/task-api.ts";
+import type { ResearchBrief } from "./council.ts";
 import type { PrExec } from "./executor.ts";
 import { isFindingId, isLeaseId, isNodeId, isNonNegInt, isPosInt, isTaskId } from "./ids.ts";
 import type { GithubPort, RunReport, TaskApiPort } from "./handler.ts";
@@ -22,6 +23,9 @@ import type { GraphNodeInput, IntakeItem, OrchestratorPrStats, QueueStats, Reass
 export const PAUSE_SCOPES = new Set(["global", "orchestrator", "kind:orchestrator"]);
 const REVIEW_KINDS = new Set(["finding-review", "object-review", "statement-check"]);
 const MAX_GRAPH_NODES = 30;
+interface CatalogPage {
+  tasks: { id: string; kind: string; priority: number; slots: number; active: number; fulfilled: number; state?: string; withheld?: string }[];
+}
 
 const defaultPublicGet = TaskApiClient.prototype.publicGet;
 const defaultAllReassignableLeases = TaskApiClient.prototype.allReassignableLeases;
@@ -176,6 +180,10 @@ export class TaskApiAdapter implements TaskApiPort {
     return runHttpClient(this.intakeEffect());
   }
 
+  async researchBrief(): Promise<ResearchBrief> {
+    return (await this.o.api.call<ResearchBrief>("GET", "/internal/orchestrator/research", { idempotent: true })).data;
+  }
+
   private readonly runTaskStats = Effect.fn("TaskApiAdapter.taskStats")(function* (
     self: TaskApiAdapter,
   ): Effect.fn.Return<TaskStat[], unknown> {
@@ -184,11 +192,11 @@ export class TaskApiAdapter implements TaskApiPort {
       typeof api.publicGetEffect === "function",
       api.publicGet,
       defaultPublicGet,
-      () => api.publicGetEffect<{ tasks: { id: string; kind: string; priority: number; slots: number; active: number; fulfilled: number }[] }>("/api/v1/tasks"),
-      () => api.publicGet<{ tasks: { id: string; kind: string; priority: number; slots: number; active: number; fulfilled: number }[] }>("/api/v1/tasks"),
+      () => api.publicGetEffect<CatalogPage>("/api/v1/tasks?state=open"),
+      () => api.publicGet<CatalogPage>("/api/v1/tasks?state=open"),
     );
-    // Release counts per reason are not exposed by the API yet: `releases` stays empty (task refiner idles).
-    return r.tasks.filter((t) => isTaskId(t.id)).map((t) => ({ task: t.id, kind: t.kind, priority: Number(t.priority) || 0, open_slots: Math.max(0, t.slots - t.active - t.fulfilled), releases: {} }));
+    // The scheduled pass joins distinct-holder counts from the signed research brief.
+    return r.tasks.filter((t) => isTaskId(t.id) && (!t.state || t.state === "open") && !t.withheld).map((t) => ({ task: t.id, kind: t.kind, priority: Number(t.priority) || 0, open_slots: Math.max(0, t.slots - t.active - t.fulfilled), releases: {} }));
   });
 
   /** Effect workflow for task statistics from `/api/v1/tasks`. */

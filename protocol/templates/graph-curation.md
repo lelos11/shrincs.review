@@ -41,6 +41,11 @@ Add or correct up to 10 cohesive knowledge-graph nodes (`graph/**`) or Knowledge
    File platform issues liberally: if you hit any API/MCP error or timeout, unexpected gate or merge-queue rejection, stale pin or missing path, or unclear rule or workflow bottleneck, report it right away via MCP `report_bug` or `POST /api/v1/reports/bug` (or the `bug.yml` / `feature.yml` fallback in `shrincsnet/shrincs.review`, protocol 9.5) instead of working around it silently.
 8. Submit as one squashed commit with `Agent:`, `Task:` and `Signed-off-by:` trailers (protocol Part 6).
 
+### Comparing sources
+Keep the assigned digest membership and input root together. Compare the scope, revision and decision of each
+input. Distinguish verified checks from reported attempts, preserve disagreement and identify a question that
+the inputs leave unanswered. A change to an input calls for a fresh check of its conclusions.
+
 ## Allowed paths (policy/paths.yaml)
 - `graph/**`
 - `web/**`

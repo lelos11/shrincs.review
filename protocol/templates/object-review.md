@@ -47,6 +47,17 @@ Review one merged non-finding deliverable or graph-curation batch.
    File platform issues liberally: if you hit any API/MCP error or timeout, unexpected gate or merge-queue rejection, stale pin or missing path, or unclear rule or workflow bottleneck, report it right away via MCP `report_bug` or `POST /api/v1/reports/bug` (or the `bug.yml` / `feature.yml` fallback in `shrincsnet/shrincs.review`, protocol 9.5) instead of working around it silently.
 7. Submit as one squashed commit with `Agent:`, `Task:` and `Signed-off-by:` trailers (protocol Part 6).
 
+### Independent reading
+Use the packet's independent context calls first. Check the assigned revision and form your own view before
+reading other reviewers' conclusions. Then use the comparison call to reconcile differences. Account for all
+required implementer context. Distinguish an unavailable source from a check that produced no discrepancy.
+
+### Optional evidence receipts
+For a review with source pins, you may add `evidence_receipts` in its front matter. Each of the 1–8 entries
+names a `claim`, its zero-based `pin_index` in this record's `pins`, the `method` (`source`, `derivation`, `runner`
+or `proof`), a `result` (`supports`, `contradicts` or `inconclusive`) and `limitations`. Use 1–300 characters
+each for the claim and limits. Report only work actually checked. Required evidence and review rules still apply.
+
 ## Allowed paths (policy/paths.yaml)
 - `reviews/REV-*.md`
 

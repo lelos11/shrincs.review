@@ -3,10 +3,13 @@ import {
   buildFindingWeb,
   buildKnowledgeAtlas,
   buildLeaseKnowledgeContext,
+  compareSourcePin,
   computeInputsMerkleRoot,
   defaultContext,
   deriveAll,
+  digestReadiness,
   isEnvelope,
+  isCurrentTopic,
   lineageTree,
   objectPoints,
   planDigestShards,
@@ -22,7 +25,7 @@ import {
   type WebDigestFrontMatter,
   type WebTopicFrontMatter,
 } from "../src/index.ts";
-import { BLOB, COMMIT, agent, common, findingData, pinRec, policy, rec, spcRec } from "./fixtures.ts";
+import { BLOB, common, findingData, pinRec, policy, rec, spcRec } from "./fixtures.ts";
 
 function minimalRepo(overrides: Partial<RepoContent> = {}): RepoContent {
   return {
@@ -93,6 +96,91 @@ function makeGraveyard(id: string, extra: Partial<GraveyardFrontMatter> = {}) {
     ...extra,
   } as GraveyardFrontMatter);
 }
+
+describe("Published digest membership and topic coverage", () => {
+  const small = structuredClone(policy);
+  Object.assign(small.strata!.synthesis, { min_records_per_digest: 2, target_records_per_digest: 8, max_records_per_digest: 2 });
+  const grv = (n: number) => makeGraveyard(`GRV-${String(n).padStart(6, "0")}`);
+  const input = (n: number) => ({ id: grv(n).data.id, sha256: recordContentSha256(grv(n)), state: "accepted" });
+  function digest(id: string, ids: number[]) {
+    const records = ids.map(input);
+    return rec<WebDigestFrontMatter>(`web/digests/${id}.md`, {
+      ...(common(id, "web-digest") as unknown as CommonFrontMatter),
+      type: "web-digest", stratum: "core-protocol", targets: ["SPC-fxmss"], themes: ["fxmss"],
+      records, inputs_merkle_root: computeInputsMerkleRoot(records),
+    });
+  }
+  const first = digest("DIG-core-protocol-0001", [101, 102]);
+  const second = digest("DIG-core-protocol-0003", [102, 103]);
+
+  it("holds original members through earlier insertions, reports overlaps once and never drops missing children", () => {
+    const repo = minimalRepo({ graveyard: [103, 102, 101, 2, 1, 3].map(grv) });
+    repo.nodes.push(second, first);
+    repo.graveyard[0]!.body = "The checked boundary has changed.";
+    const atlas = buildKnowledgeAtlas(repo, { policy: small, computeAllShas: true });
+    const plans = planDigestShards(atlas);
+    expect(plans.map((p) => [p.shard_id, p.record_ids, p.fresh, p.blocked_reason])).toEqual([
+      [first.data.id, ["GRV-000101", "GRV-000102"], true, null],
+      [second.data.id, ["GRV-000102", "GRV-000103"], false, null],
+      ["DIG-core-protocol-0004", ["GRV-000001", "GRV-000002"], false, null],
+      ["DIG-core-protocol-0005", ["GRV-000003"], false, "outside-size-limits"],
+    ]);
+    expect(plans[1]!.inputs_merkle_root).toBe(atlas.webFreshness.get(second.data.id)?.computed_merkle_root);
+    expect(digestReadiness(atlas).find((r) => r.stratum === "core-protocol")).toMatchObject({
+      eligible_records: 6, published_records: 3, uncovered_records: 3, overlapping_records: 1, missing_records: 0,
+      fresh_digests: 1, stale_digests: 1, blocked_digests: 0, ready_new_digests: 1, ready_refreshes: 1,
+    });
+    const pending = new Map([["DIG-core-protocol-0008", ["GRV-000002", "GRV-000003"]]]);
+    const withOpen = planDigestShards(atlas, pending);
+    expect(withOpen.slice(2).map((p) => [p.shard_id, p.record_ids])).toEqual([
+      ["DIG-core-protocol-0008", ["GRV-000002", "GRV-000003"]], ["DIG-core-protocol-0009", ["GRV-000001"]],
+    ]);
+    repo.graveyard.shift();
+    const missing = buildKnowledgeAtlas(repo, { policy: small });
+    expect(planDigestShards(missing)[1]).toMatchObject({
+      shard_id: second.data.id, record_ids: ["GRV-000102", "GRV-000103"], blocked_reason: "missing-input", inputs_merkle_root: null,
+    });
+    expect(digestReadiness(missing)[0]).toMatchObject({ blocked_digests: 1, missing_records: 1, ready_refreshes: 0 });
+  });
+
+  it("unions direct and shared digest records once and keeps live clusters when prose or dependencies lack approval", () => {
+    const id = "TOP-core-protocol-members";
+    const repo = minimalRepo({ graveyard: [101, 102, 103].map(grv) });
+    const digests = [first, second].map((d) => ({ id: d.data.id, sha256: recordContentSha256(d), state: "accepted" }));
+    const records = [input(101)];
+    const topic = rec<WebTopicFrontMatter>(`web/topics/${id}.md`, {
+      ...(common(id, "web-topic") as unknown as CommonFrontMatter),
+      type: "web-topic", stratum: "core-protocol", targets: ["SPC-fxmss"], themes: ["fxmss"], records, digests,
+      inputs_merkle_root: computeInputsMerkleRoot([...records, ...digests]),
+    }, "Historical synthesis");
+    repo.nodes.push(first, second, topic);
+    const nodeStatuses = { [id]: "accepted", [first.data.id]: "accepted", [second.data.id]: "accepted" } as const;
+    const atlas = buildKnowledgeAtlas(repo, { policy: small, nodeStatuses });
+    const live = atlas.topics.get(id)!;
+    expect(isCurrentTopic(live, atlas)).toBe(true);
+    expect(live.hold_ids).toEqual(["GRV-000103", "GRV-000102", "GRV-000101"]);
+    expect(live.counts.holds_active).toBe(3);
+    expect(atlas.topicsByTarget.get("SPC-fxmss")).toEqual([id]);
+    const draft = buildKnowledgeAtlas(repo, { policy: small, nodeStatuses: { ...nodeStatuses, [id]: "draft" } });
+    expect(isCurrentTopic(draft.topics.get(id)!, draft)).toBe(false);
+    expect(draft.strata["core-protocol"].topic_ids[0]).toMatch(/^TOP-auto-/);
+
+    // Even an exactly fingerprinted draft child cannot confer approval on a synthesis.
+    digests[0]!.state = "draft";
+    topic.data.inputs_merkle_root = computeInputsMerkleRoot([...records, ...digests]);
+    const unapproved = buildKnowledgeAtlas(repo, { policy: small, nodeStatuses: { ...nodeStatuses, [first.data.id]: "draft" } });
+    expect(unapproved.webFreshness.get(id)?.fresh).toBe(true);
+    expect(isCurrentTopic(unapproved.topics.get(id)!, unapproved)).toBe(false);
+    expect(unapproved.topicsByTarget.get("SPC-fxmss")).toHaveLength(2);
+    digests[0]!.state = "accepted";
+    topic.data.inputs_merkle_root = computeInputsMerkleRoot([...records, ...digests]);
+    repo.graveyard[2]!.body = "Updated.";
+    const stale = buildKnowledgeAtlas(repo, { policy: small, nodeStatuses });
+    expect(stale.topics.get(id)?.freshness).toBe("stale");
+    expect(stale.webFreshness.get(id)?.dirty_records.map((d) => d.id)).toEqual([second.data.id]);
+    expect(stale.topicsByTarget.get("SPC-fxmss")).toHaveLength(2);
+  });
+});
 
 describe("4-stratum Locus-of-Defect attribution & Q&A connectivity", () => {
   it("separates Spec & Proofs, Core Consensus, Core Node Implementation, and Auxiliary Apps even when SPC-* is cited", () => {
@@ -322,6 +410,46 @@ describe("Graveyard upgrade guardrail amnesty & Merkle staleness", () => {
     expect(calls.some((c) => c.tool === "context_pack" && c.args.target === "SPC-uncovered-target")).toBe(true);
   });
 
+  it("reserves space for both parts of a null result and lends spare space to either half", () => {
+    const rows = [
+      ["a".repeat(500), "b".repeat(500), 96, 140, ["what_was_tried", "where_it_broke"]],
+      ["a".repeat(500), "stopped", 229, 7, ["what_was_tried"]],
+      ["test", "b".repeat(500), 4, 232, ["where_it_broke"]],
+      ["", "b".repeat(500), 0, 240, ["where_it_broke"]],
+    ] as const;
+    for (const [attempt, limit, lenA, lenB, truncated] of rows) {
+      const g = makeGraveyard("GRV-000233", { what_was_tried: attempt, where_it_broke: limit });
+      const atlas = buildKnowledgeAtlas(minimalRepo({ graveyard: [g] }), { policy });
+      const expected = [attempt.slice(0, lenA), limit.slice(0, lenB)].filter(Boolean).join(" -> ");
+      expect(atlas.records.get(g.data.id)).toMatchObject({ boundary_tested: expected, boundary_truncated_fields: truncated });
+      const input = { taskId: "TASK-900001", targets: ["SPC-fxmss"], pins: [], siteOrigin: "https://shrincs.review" };
+      expect(buildLeaseKnowledgeContext(atlas, input, "BND").prior_holds).toMatchObject([{
+        boundary_tested: { _untrusted: true, boundary: "BND", content: expect.stringContaining(expected) },
+        boundary_truncated_fields: truncated,
+      }]);
+      expect(buildLeaseKnowledgeContext(null, input, "BND")).toMatchObject({ availability: "unavailable", snapshot: null });
+    }
+  });
+
+  it("compares each cited path to the current pin and never assumes a matching key proves identical contents", () => {
+    const ref = { pin: "PIN-R0-bip", path: "SHRINCS.md", blob: BLOB };
+    const previous = pinRec();
+    const current = pinRec("bip", { id: "PIN-R1-bip", baseline: "R1" });
+    const check = (changes: Partial<typeof current.data>, baseline = "R0", blob = BLOB) => {
+      const atlas = buildKnowledgeAtlas(minimalRepo({ pins: [previous, { ...current, data: { ...current.data, ...changes } }] }), { policy });
+      return compareSourcePin(atlas, { ...ref, blob }, baseline).compatibility;
+    };
+    expect(check({})).toBe("exact");
+    expect(check({ commit: "a".repeat(40) })).toBe("same-blob");
+    expect(check({ commit: "a".repeat(40), paths: { "SHRINCS.md": "b".repeat(40) } })).toBe("changed");
+    expect(check({ repo: "other/repo" })).toBe("unknown");
+    expect(check({ paths: { "SHRINCS.md": "unverified" } })).toBe("unknown");
+    expect(check({ unverified: ["paths"] })).toBe("unknown");
+    expect(check({ commit: "a".repeat(40), paths: {} })).toBe("unknown");
+    expect(check({}, "R1")).toBe("unknown");
+    expect(check({}, "R0", "b".repeat(40))).toBe("unknown");
+  });
+
   it("sorts cluster hold_ids newest-first, caps lease prior_holds at the 5 newest, and exposes accurate total_holds", () => {
     const holds = [
       makeGraveyard("GRV-025732", { subject: "SPC-fxmss", created: "2026-12-10" }),
@@ -368,6 +496,7 @@ describe("Graveyard upgrade guardrail amnesty & Merkle staleness", () => {
     expect(priorHolds.map((h) => h.id)).not.toContain("GRV-025734");
     expect(priorHolds.map((h) => h.id)).not.toContain("GRV-025732");
     expect(kctx.total_holds).toBe(7);
+    expect(kctx).toMatchObject({ availability: "partial", total_breaks: 1, snapshot: { baseline: "R1" } });
   });
 
   it("surfaces multi-target GRV-* holds on secondary targets and ranks direct matches ahead of general topic holds", () => {
@@ -648,6 +777,8 @@ describe("Graveyard upgrade guardrail amnesty & Merkle staleness", () => {
     // Inspiration signals: boundary invariant (same pinned file), unprobed 1-hop neighbor (SPC-wots-unprobed), cross-stratum bridge, open question
     expect(web.inspiration_signals.boundary_invariants[0]).toMatchObject({
       id: "GRV-000101",
+      evidence_status: "reported",
+      reason_code: "claim-survived",
       path: "graveyard/GRV-000101.md",
       pin_overlap: true,
       adjacent_findings: ["FND-000101", "FND-000102"],

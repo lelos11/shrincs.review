@@ -11,6 +11,11 @@ The meta-orchestrator (01 §8; 03 §2.3 C). One invocation runs at most one pass
    (reader → planner → policy executor), and health reporter (the run report).
 5. Admitted actions are executed. In dry-run mode (the default) they are only recorded.
 
+The scheduled pass also reads a [research shortlist](../../../docs/adr/0049-research-whiteboard.md).
+When enabled, three independent readers assess it using the remaining graph budget. Their selections
+appear only in the run report. See the [v2 server guide](../../host/research/README.md) for the required
+profiles, limits, network changes and rollback for both workers.
+
 Files: `handler.ts` (ports + pass), `main.ts` (entrypoint, `handler` + `REQUIRED_ENV`), `budget.ts` (hard budget
 guard + in-memory ledger), `dynamo.ts` (DynamoDB ledger), `providers.ts` (provider interface, Bedrock Converse,
 pricing, guarded gateway), `reader.ts`, `planner.ts`, `executor.ts`, `passes.ts`, `policy.ts` (= `policy/orchestrator.yaml`),
@@ -22,6 +27,8 @@ pricing, guarded gateway), `reader.ts`, `planner.ts`, `executor.ts`, `passes.ts`
 |---|---|---|---|
 | `ORCHESTRATOR_ENABLED` | yes | — | Kill switch. Only the exact value `true` runs a pass. |
 | `ORCHESTRATOR_DRY_RUN` | no | `true` | Only `false` executes actions. Otherwise they are planned and reported. |
+| `SESSION_SECRET_ARN` | no | absent | Dedicated credential for v2 sessions. Replaces direct inference for every reader and planner. |
+| `RESEARCH_COUNCIL_ENABLED` | no | `false` | Enable advisory assessments on scheduled passes. Requires server sessions. |
 | `ORCHESTRATOR_MONTHLY_CAP_USD` | no | policy `budget.monthly_cap_usd` | Monthly LLM cap in USD. Set by OpenTofu from the root variable `llm_monthly_cap_usd`, the same value as the Bedrock budget (ADR 5080). |
 | `ORCHESTRATOR_PROVIDERS` | no | `["bedrock"]` | JSON list, in order of use. Only `bedrock` is implemented. `openai` and `anthropic` fail with "not configured". |
 | `BEDROCK_MODEL_ID` | no | `us.anthropic.claude-opus-5-5` | Inference profile ID for Converse. |
@@ -106,8 +113,11 @@ Where the adapters (`adapters.ts`) get their data:
 - Pause flag: `GET /api/v1/status` `pauses[].scope` in `global`, `orchestrator` or `kind:orchestrator`.
 - Reassignable leases: `GET /internal/leases/reassignable` (HMAC, paged; ADR 5014). Already-reassigned leases are dropped.
 - Intake: open PRs labelled `state:intake` on finding branches. The title and body are enveloped here.
-- Queue: public `GET /api/v1/queue`; the review backlog is the open slots of the review kinds. Tasks: `GET /api/v1/tasks`.
-  Release counts per reason are not exposed, so the task refiner idles.
+- The queue read uses `GET /api/v1/queue` and counts open review slots. The task list uses
+  `GET /api/v1/tasks?state=open` and excludes withheld tasks.
+- Scheduled passes sign a `GET /internal/orchestrator/research` request. Repeated blockers are joined to
+  open tasks by ID and kind. Only aggregate counts reach the planner. If this read fails the report
+  records the missing input and the other work proceeds.
 - Reassign: `POST /internal/orchestrator/credential` once per run, then `POST /api/v1/admin/leases/:id/reassign`
   with the Bearer token and `Idempotency-Key`.
 - Run report: `POST /internal/events` `{type:"orchestrator.run"}`, delivery `orchestrator-run-<run>`.

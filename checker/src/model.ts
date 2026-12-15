@@ -167,6 +167,19 @@ export interface RecordFile<F = Record<string, unknown>> {
   body: string;
 }
 
+export const EVIDENCE_METHODS = ["source", "derivation", "runner", "proof"] as const;
+export const EVIDENCE_RESULTS = ["supports", "contradicts", "inconclusive"] as const;
+
+/** Contributor observations. These never establish a verdict, reproduction or proof verification. */
+export interface EvidenceReceipt {
+  claim: string;
+  pin_index: number; // Zero-based index in this record's pins.
+  method: (typeof EVIDENCE_METHODS)[number];
+  result: (typeof EVIDENCE_RESULTS)[number];
+  limitations: string;
+  evidence_path?: string; // Repository-relative file in the associated finding's evidence directory.
+}
+
 export interface FindingFrontMatter extends CommonFrontMatter {
   type: "finding";
   finding_type: FindingType;
@@ -176,6 +189,7 @@ export interface FindingFrontMatter extends CommonFrontMatter {
   severity_argument?: string;
   assumptions: string[];
   evidence: string;
+  evidence_receipts?: EvidenceReceipt[];
   finder_confidence: number;
   prior_art: string;
   task: string; // TASK-id or "unsolicited-finding"
@@ -201,6 +215,7 @@ export interface ReviewFrontMatter extends CommonFrontMatter {
   severity_assessment?: { level: Severity; definition: Severity };
   reproduction: (typeof REPRODUCTION)[number];
   reproduction_logs?: string[];
+  evidence_receipts?: EvidenceReceipt[];
   reviewer_confidence: number;
   human_confirmed?: boolean; // browser confirmation, REQ-512 (mirrored from API)
   /** ADR 0025: acknowledgement of every implementer context entry on the subject. */

@@ -13,8 +13,14 @@ variable "task_api_base" {
 }
 
 variable "internal_hmac_secret_arn" {
-  description = "The shared internal HMAC secret (modules/github-app-broker); the only secret this role can read."
+  description = "The shared internal HMAC secret (modules/github-app-broker) for /internal/* calls to the API."
   type        = string
+}
+
+variable "session_secret_arn" {
+  description = "Optional full ARN of the automatic reviewer's session server credential. Null keeps direct model calls."
+  type        = string
+  default     = null
 }
 
 variable "lambda_dist_dir" {

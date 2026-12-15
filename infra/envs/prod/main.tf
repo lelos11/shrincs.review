@@ -105,6 +105,7 @@ module "egress_proxy" {
   vpc_resolver_cidr        = module.network.main_vpc_resolver_cidr
   api_client_cidr          = module.network.api_subnet_cidr
   orchestrator_client_cidr = var.enable_orchestrator ? module.network.orchestrator_subnet_cidr : null
+  orchestrator_sessions    = var.enable_orchestrator && var.orchestrator_session_secret_arn != null
   train_client_cidr        = var.enable_merge_train ? module.network.train_subnet_cidr : null # ADR 5098; null leaves squid.conf unchanged
   # broker-reporter (always) and broker-webhost (pre-launch) are invoked through the Lambda API endpoint (ADR 5002).
   api_extra_domains = ["lambda.${var.region}.amazonaws.com"]
@@ -241,6 +242,8 @@ module "orchestrator" {
   task_api_base            = local.task_api
   lambda_dist_dir          = var.lambda_dist_dir
   providers_enabled        = var.orchestrator_providers
+  session_secret_arn       = var.orchestrator_session_secret_arn
+  research_council_enabled = var.research_council_enabled
   internal_hmac_secret_arn = module.github_app_broker.internal_hmac_secret_arn
   monthly_cap_usd          = var.llm_monthly_cap_usd
 }
@@ -286,6 +289,7 @@ module "auto_reviewer" {
   api_log_group_name       = module.web_host.log_group_name
   alerts_topic_arn         = module.observability.alerts_topic_arn
   reserved_concurrency     = var.auto_reviewer_reserved_concurrency
+  session_secret_arn       = var.auto_reviewer_session_secret_arn
 }
 
 module "dns" {

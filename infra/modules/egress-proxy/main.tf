@@ -26,7 +26,7 @@ locals {
     var.orchestrator_client_cidr == null ? {} : {
       orchestrator = {
         cidr            = var.orchestrator_client_cidr
-        connect_domains = local.lines.orchestrator
+        connect_domains = concat(local.lines.orchestrator, var.orchestrator_sessions ? ["sessions.shrincs.review"] : [])
         http_domains    = []
       }
     },
