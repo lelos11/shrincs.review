@@ -2,6 +2,7 @@
 // data loading, so they are unit-tested on their own (site/test/atlas-view.test.ts); lib/atlas-pages.ts applies them
 // to the build's records.
 import { STRATA, SUBLAYERS_BY_STRATUM, type Severity, type Stratum } from "@shrincs/checker";
+import { num } from "./format.ts";
 
 /** The four areas, always in this order and with these names (the Atlas never says stratum, zone or perimeter). */
 export const AREAS: readonly Stratum[] = STRATA;
@@ -59,7 +60,7 @@ export type SevVector = [number, number, number, number, number];
 export const emptySev = (): SevVector => [0, 0, 0, 0, 0];
 export const fromSevRecord = (r: Record<Severity, number>): SevVector => SEVERITIES.map((s) => r[s] ?? 0) as SevVector;
 
-export const num = (n: number): string => n.toLocaleString("en-US");
+export { num };
 
 /** "6 medium, 3 low, 3 informational"; "" when every count is zero. */
 export function sevText(v: readonly number[]): string {

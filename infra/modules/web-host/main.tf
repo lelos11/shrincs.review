@@ -17,8 +17,8 @@ locals {
   canonical  = var.site_hostnames[0]
   # 03 §2.3 A: dynamic routes go to the API host. /findings/FND-* is a fallback (origin group, below).
   api_paths = ["/api/*", "/auth/*", "/internal/*", "/healthz"]
-  # 03 §2.3 A: content security policy for the site (plus read-only BTC/USD spot endpoints for the homepage ticker).
-  site_csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.coinbase.com https://mempool.space; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  # 03 §2.3 A: content security policy for the site. The browser fetches same-origin data only.
+  site_csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
   lambda_arn          = "arn:aws:lambda:${var.region}:${local.account_id}:function"
   deployer_fn         = "${var.name_prefix}-site-deployer"

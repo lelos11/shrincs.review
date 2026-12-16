@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { INFRA, jsonencodeLiteral, read, rel, resources, stripComments, tfFiles, walk } from "./hcl.ts";
 
@@ -94,6 +95,35 @@ describe("edge WAFv2 and security EventBridge feeds", () => {
     }
     expect(obs).toMatch(/\/shrincs\/protocol-signing\//);
   });
+});
+
+describe("site content security policy (03 §2.3 A)", () => {
+  const REPO = join(INFRA, "..");
+  const literal = (text: string, re: RegExp, where: string): string => {
+    const m = re.exec(text);
+    expect(m, `no CSP string in ${where}`).not.toBeNull();
+    return m?.[1] ?? "";
+  };
+  const web = tf.find((t) => t.path === "modules/web-host/main.tf")?.code ?? "";
+  const served = literal(web, /\bsite_csp\s*=\s*"([^"]+)"/, "modules/web-host/main.tf");
+
+  it("lets the browser fetch from the site's own origin only", () => {
+    const directives = new Map(served.split(";").map((d) => d.trim().split(/\s+/)).map(([name, ...values]) => [name, values.join(" ")]));
+    expect(directives.get("connect-src")).toBe("'self'");
+    expect(served).not.toMatch(/https?:/);
+    expect(resources(web, "aws_cloudfront_response_headers_policy").find((r) => r.name === "site")?.body).toMatch(/content_security_policy\s*=\s*local\.site_csp\b/);
+  });
+
+  // The smoke check and the e2e specs that serve pages under production's policy keep their own copy of it.
+  for (const [path, re] of [
+    ["scripts/smoke/checks.ts", /export const EXPECTED_CSP = "([^"]+)";/],
+    ["tests/e2e/graph.spec.ts", /const CSP = "([^"]+)";/],
+    ["tests/e2e/steps.spec.ts", /const CSP = "([^"]+)";/],
+  ] as const) {
+    it(`${path} pins the policy the site is served with`, () => {
+      expect(literal(read(join(REPO, path)), re, path)).toBe(served);
+    });
+  }
 });
 
 describe("providers pinned exactly", () => {

@@ -1,11 +1,14 @@
 // Small text helpers shared by every page: counts with the right plural, and UTC timestamps without milliseconds.
 
+/** A count as a reader sees it, with thousands separators: num(23649) is "23,649". Not for IDs, years or machine output. */
+export const num = (n: number): string => n.toLocaleString("en-US");
+
 /**
- * A count with its noun: plural(1, "active lease") is "1 active lease", plural(2, "active lease") is
- * "2 active leases". Give the plural form when adding "s" is wrong: plural(2, "entry", "entries").
+ * A count with its noun: plural(1, "active lease") is "1 active lease", plural(2400, "active lease") is
+ * "2,400 active leases". Give the plural form when adding "s" is wrong: plural(2, "entry", "entries").
  */
 export function plural(n: number, one: string, many?: string): string {
-  return `${n} ${noun(n, one, many)}`;
+  return `${num(n)} ${noun(n, one, many)}`;
 }
 
 /** The noun alone, for a count that is printed apart from it: noun(2, "Active lease") is "Active leases". */

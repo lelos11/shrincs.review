@@ -520,6 +520,10 @@ test("follow-up questions from merged work show as proposed leads on questions, 
     await expect(row.locator("[data-untrusted='true']")).toContainText("hot-backup path");
     await expect(row.locator("a[href='/findings/FND-000001/']")).toHaveCount(1);
   }
+  // The cap the leads page states is the checker's (protocol 6.12: at most 3 per PR), read from policy.
+  const perPr = (parse(readFileSync(resolve(process.cwd(), "policy", "rates.yaml"), "utf8")).follow_ups as { per_pr: number }).per_pr;
+  expect(perPr).toBe(3);
+  await expect(page.locator("[data-follow-up-cap]")).toContainText(`at most ${perPr} in one pull request`);
   const res = await page.goto("/leads/LEAD-auto-FND-000001-1/");
   expect(res?.status()).toBe(200);
   await expect(page.locator("h1")).toHaveCount(1);

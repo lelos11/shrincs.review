@@ -191,12 +191,13 @@ describe("GET /api/v1/status/live", () => {
     }
   });
 
-  it("sitrep aligns with homepage workDone definitions: excludes removed-from-main tasks and counts merged fulfilled leases as done", async () => {
+  it("sitrep question counts leave out a task removed from main and count a question whose fulfilled lease merged as answered", async () => {
     const env = makeEnv();
     await env.signIn(81, "carol-researcher");
     const nowIso = iso(env.clock.now());
+    const before = (await (await env.req("GET", "/api/v1/status/live")).json()) as LiveStatus;
 
-    // 1) A non-synthetic task removed from main (retired, synthetic=0, not in ctx.repo.tasks) must NOT inflate questions_asked or questions_set_aside
+    // 1) A non-synthetic task removed from main (retired, synthetic=0, not in ctx.repo.tasks) must not be counted as asked or set aside
     run(
       env.ctx.db,
       `INSERT INTO tasks (id, kind, title, scope, scope_by_maintainer, skill_track, min_tier, slots, points_basis, deliverable, base_state, synthetic, path, available_at, imported_at)
@@ -236,13 +237,15 @@ describe("GET /api/v1/status/live", () => {
       nowIso,
     );
 
+    // Past the 2s memo, so the counts are recomputed.
     env.clock.advance(3_000);
     const live = (await (await env.req("GET", "/api/v1/status/live")).json()) as LiveStatus;
-    // If ctx.repo is present and lacks TASK-009991, TASK-009991 is excluded from questions_set_aside; TASK-109992 is answered.
-    expect(live.sitrep.questions_answered).toBeGreaterThanOrEqual(1);
-    expect(live.sitrep.questions_awaiting).toBe(0);
-    if (env.ctx.repo) {
-      expect(live.sitrep.questions_set_aside).toBe(0);
-    }
+    // TASK-109992 is the only new question, and it is answered, not awaiting an outcome.
+    expect(live.sitrep.questions_answered).toBe(before.sitrep.questions_answered + 1);
+    expect(live.sitrep.questions_awaiting).toBe(before.sitrep.questions_awaiting);
+    // With ctx.repo present and lacking TASK-009991, TASK-009991 is neither asked nor set aside.
+    expect(env.ctx.repo).toBeDefined();
+    expect(live.sitrep.questions_asked).toBe(before.sitrep.questions_asked + 1);
+    expect(live.sitrep.questions_set_aside).toBe(before.sitrep.questions_set_aside);
   });
 });

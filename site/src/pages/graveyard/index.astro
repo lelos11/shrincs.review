@@ -11,7 +11,7 @@ import Time from "../../components/Time.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
 import WrapId from "../../components/WrapId.astro";
 import { findings, graveyard, repo, snapshot, taskById } from "../../lib/data.ts";
-import { plural } from "../../lib/format.ts";
+import { num, plural } from "../../lib/format.ts";
 import { facetCounts, newest } from "../../lib/work.ts";
 
 // Same order as the graveyard section of /findings/: newest first, and within a day the highest number first.
@@ -45,8 +45,8 @@ const hasGrvPage = (id: string) => grvFileIds.has(id);
 
   <dl class="filters filter-rows" data-graveyard-summary>
     <div><dt>Entries</dt><dd data-graveyard-count><strong>{entries.length}</strong>: derived entries plus merged <code>GRV-</code> files, newest first</dd></div>
-    <div><dt>By kind</dt><dd>{byKind.length === 0 ? <span class="muted">none yet</span> : <ul class="tally">{byKind.map((c) => <li>{c.value}<span class="filter-n"> {c.n}</span></li>)}</ul>}</dd></div>
-    <div><dt>By reason code</dt><dd>{byReason.length === 0 ? <span class="muted">none yet</span> : <ul class="tally">{byReason.map((c) => <li>{c.value}<span class="filter-n"> {c.n}</span></li>)}</ul>}</dd></div>
+    <div><dt>By kind</dt><dd>{byKind.length === 0 ? <span class="muted">none yet</span> : <ul class="tally">{byKind.map((c) => <li>{c.value}<span class="filter-n"> {num(c.n)}</span></li>)}</ul>}</dd></div>
+    <div><dt>By reason code</dt><dd>{byReason.length === 0 ? <span class="muted">none yet</span> : <ul class="tally">{byReason.map((c) => <li>{c.value}<span class="filter-n"> {num(c.n)}</span></li>)}</ul>}</dd></div>
   </dl>
 
   <section aria-labelledby="all-h">

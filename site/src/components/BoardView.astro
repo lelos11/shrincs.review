@@ -9,6 +9,7 @@ import StateLabel from "./StateLabel.astro";
 import Time from "./Time.astro";
 import type { TaskRow } from "../lib/data.ts";
 import { boardColumns, columnCap, slotText, type BoardFacet } from "../lib/board.ts";
+import { num } from "../lib/format.ts";
 
 interface Props {
   rows: TaskRow[];
@@ -65,7 +66,7 @@ const heading = (state: string) => (state.charAt(0).toUpperCase() + state.slice(
         <section class="bd-col" aria-labelledby={`col-${c.state}`} data-column={c.state}>
           <div class="bd-col-head">
             <h3 id={`col-${c.state}`}>{heading(c.state)}</h3>
-            <span class="bd-col-n" data-column-total>{c.total}</span>
+            <span class="bd-col-n" data-column-total>{num(c.total)}</span>
           </div>
           <ul class="bd-cards">
             {c.shown.map((t) => (
@@ -76,7 +77,7 @@ const heading = (state: string) => (state.charAt(0).toUpperCase() + state.slice(
               </li>
             ))}
           </ul>
-          {c.moreHref && <p class="bd-col-more"><a href={c.moreHref} data-show-all={c.state}>Show all {c.total} →</a></p>}
+          {c.moreHref && <p class="bd-col-more"><a href={c.moreHref} data-show-all={c.state}>Show all {num(c.total)} →</a></p>}
         </section>
       ))}
     </div>

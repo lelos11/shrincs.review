@@ -1079,6 +1079,7 @@ None.
     const finding = (id: string, back: number, ns: number[]) => base
       .replace("id: FND-000005", `id: ${id}`)
       .replace(/^title: .*$/m, `title: Distinct fixture claim about ${WORDS[ns[0]! % 12]} handling`)
+      .replace(/^  protocol_version: .*$/m, "  protocol_version: 0.1.0\n  guardrail_encountered: false")
       .replace(/^created: .*$/m, `created: ${day(back)}`).replace(/^updated: .*$/m, `updated: ${day(back)}`)
       .replace(/^claimed_severity:/m, `follow_ups:\n${ns.map((n) => `  - title: "Follow-up ${n}: does ${WORDS[n % 12]} handling ${n} hold under restore?"\n    question: "Question number ${n} about a distinct property ${"abcdefghijklmnopqrstuvwxyz"[n % 26]}${n} of the scheme."\n    why: "It sits outside the scope of this lease."\n    targets: [CON-merkle-tree]`).join("\n")}\nclaimed_severity:`);
     // The PR's own record asks three follow-up questions; on its own branch that is within every limit.

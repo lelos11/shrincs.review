@@ -3,7 +3,7 @@
 // Pure functions over task rows (types only from data.ts), so the cap is unit-tested without loading the repo.
 import { TASK_STATES, type SnapshotTaskLive, type TaskState } from "@shrincs/checker";
 import type { TaskRow } from "./data.ts";
-import { plural } from "./format.ts";
+import { num, plural } from "./format.ts";
 
 /** Cards shown in one board column before the rest moves behind "Show all N". */
 export const COLUMN_CAP = 20;
@@ -77,19 +77,19 @@ export function boardTotals(rows: readonly Pick<TaskRow, "slots" | "active" | "f
  */
 export function totalsText(t: BoardTotals): string {
   const parts = [plural(t.tasks, "task")];
-  if (t.tasks > 0 && t.slots === 0) parts.push(`${t.unlimited} leased, no slot limit`);
+  if (t.tasks > 0 && t.slots === 0) parts.push(`${num(t.unlimited)} leased, no slot limit`);
   else if (t.tasks > 0) {
-    parts.push(`${t.leased} of ${plural(t.slots, "slot")} leased`);
-    if (t.unlimited > 0) parts.push(`${t.unlimited} leased with no slot limit`);
+    parts.push(`${num(t.leased)} of ${plural(t.slots, "slot")} leased`);
+    if (t.unlimited > 0) parts.push(`${num(t.unlimited)} leased with no slot limit`);
   }
-  if (t.fulfilled > 0) parts.push(`${t.fulfilled} fulfilled`);
+  if (t.fulfilled > 0) parts.push(`${num(t.fulfilled)} fulfilled`);
   return parts.join(" · ");
 }
 
 /** "1 of 3 slots leased", with ", 1 fulfilled" when some of the work is already in. A task without a slot limit says so. */
 export function slotText(t: Pick<TaskRow, "slots" | "active" | "fulfilled">): string {
-  const done = t.fulfilled > 0 ? `, ${t.fulfilled} fulfilled` : "";
-  return t.slots === NO_LIMIT ? `${t.active} leased${done}, no slot limit` : `${t.active} of ${plural(t.slots, "slot")} leased${done}`;
+  const done = t.fulfilled > 0 ? `, ${num(t.fulfilled)} fulfilled` : "";
+  return t.slots === NO_LIMIT ? `${num(t.active)} leased${done}, no slot limit` : `${num(t.active)} of ${plural(t.slots, "slot")} leased${done}`;
 }
 
 /**

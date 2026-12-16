@@ -24,12 +24,14 @@
     }
   }
 
-  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const fulfilledText = (n) => n ? `, ${n} fulfilled` : "";
+  // Counts as lib/format.ts num() prints them: "23,649".
+  const num = (n) => n.toLocaleString("en-US");
+  const plural = (n, word) => `${num(n)} ${word}${n === 1 ? "" : "s"}`;
+  const fulfilledText = (n) => n ? `, ${num(n)} fulfilled` : "";
 
   function updateRow(row, task) {
     const { active, slots, fulfilled, holders, state } = task;
-    const occupancy = slots === 0 ? `${active} leased, no slot limit` : `${active} of ${plural(slots, "slot")} leased`;
+    const occupancy = slots === 0 ? `${num(active)} leased, no slot limit` : `${num(active)} of ${plural(slots, "slot")} leased`;
     row.querySelector("[data-slots]").textContent = occupancy + fulfilledText(fulfilled);
     row.querySelector("[data-state-change]").textContent = state === row.dataset.group ? "" : ` · Now ${state.replaceAll("-", " ")}`;
 
@@ -88,9 +90,9 @@
       const task = tasks.get(row.dataset.task);
       if (task) updateRow(row, task);
     }
-    const occupancy = !ids.length ? "" : capacity === 0 ? ` · ${unlimited} leased, no slot limit` :
-      ` · ${active} of ${plural(capacity, "slot")} leased` + (unlimited ? ` · ${unlimited} leased with no slot limit` : "");
-    summary.textContent = plural(ids.length, "task") + occupancy + (fulfilled ? ` · ${fulfilled} fulfilled` : "");
+    const occupancy = !ids.length ? "" : capacity === 0 ? ` · ${num(unlimited)} leased, no slot limit` :
+      ` · ${num(active)} of ${plural(capacity, "slot")} leased` + (unlimited ? ` · ${num(unlimited)} leased with no slot limit` : "");
+    summary.textContent = plural(ids.length, "task") + occupancy + (fulfilled ? ` · ${num(fulfilled)} fulfilled` : "");
     lastUpdate = at;
     const time = document.createElement("time");
     time.dateTime = new Date(at).toISOString();

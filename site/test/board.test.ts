@@ -108,6 +108,8 @@ describe("totals and slot text", () => {
     expect(totalsText(boardTotals([fixed]))).toBe("1 task · 1 of 2 slots leased");
     expect(totalsText(boardTotals([fixed, row(3, { slots: 0 })]))).toBe("2 tasks · 1 of 2 slots leased");
     expect(totalsText(boardTotals([]))).toBe("0 tasks");
+    const big = row(4, { slots: 66178, active: 1612, fulfilled: 41222 });
+    expect(totalsText(boardTotals([big]))).toBe("1 task · 1,612 of 66,178 slots leased · 41,222 fulfilled");
   });
   it("writes the slots of a task with the right plural", () => {
     expect(slotText({ slots: 3, active: 1, fulfilled: 0 })).toBe("1 of 3 slots leased");

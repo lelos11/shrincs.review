@@ -14,7 +14,7 @@ const TALL = "#fig-sign-tx-steps";
 const COUNT = 6;
 const STEPPED = 10;
 // The policy the site is served with: infra/modules/web-host/main.tf, `site_csp`.
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.coinbase.com https://mempool.space; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 const TITLES = ["Recompute the leaf", "Read the sibling hashes", "Hash with sibling 1", "Hash with sibling 2", "Hash with sibling 3", "Compare with the public key"];
 
 /** Serve HTML with production's CSP and collect console and page errors. */

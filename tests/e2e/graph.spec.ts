@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 // one Filters drawer whose choices take any number at once, and a card with the merged review counts.
 // Runs against the fixture build (scripts/e2e-build.sh). Counts are read from the page or the data, never pinned.
 
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.coinbase.com https://mempool.space; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 /** Serve every HTML page with the production CSP, and collect console errors (a CSP refusal is one). */
 async function withCsp(page: Page): Promise<string[]> {

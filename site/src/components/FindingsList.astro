@@ -8,7 +8,7 @@ import Time from "./Time.astro";
 import { FACETS, facetValueLabel, globalFacetCounts, type FacetKey } from "../lib/facets.ts";
 import { SUBJECTS } from "../lib/subject.ts";
 import { readingNotes } from "../lib/reading-notes.ts";
-import { plural } from "../lib/format.ts";
+import { num, plural } from "../lib/format.ts";
 import { dateOnly, facetCounts } from "../lib/work.ts";
 import { findings, personKey, subjectsOfFinding, type FindingRow } from "../lib/data.ts";
 
@@ -38,7 +38,7 @@ const moreCounts = new Map<FacetKey, ReturnType<typeof counts>>(MORE.map((k) => 
             {list.length === 0 ? <span class="muted">none yet</span> : (
               <ul class="filter-row">
                 {list.map((c) => (
-                  <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{facetValueLabel(k, c.value)}</span><span class="filter-n"> {c.n}</span></a></li>
+                  <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{facetValueLabel(k, c.value)}</span><span class="filter-n"> {num(c.n)}</span></a></li>
                 ))}
               </ul>
             )}
@@ -59,7 +59,7 @@ const moreCounts = new Map<FacetKey, ReturnType<typeof counts>>(MORE.map((k) => 
               {list.length === 0 ? <span class="muted">none yet</span> : (
                 <ul class="filter-row">
                   {list.map((c) => (
-                    <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} class:list={[MONO.includes(k) && "mono"]} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{facetValueLabel(k, c.value)}</span><span class="filter-n"> {c.n}</span></a></li>
+                    <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} class:list={[MONO.includes(k) && "mono"]} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{facetValueLabel(k, c.value)}</span><span class="filter-n"> {num(c.n)}</span></a></li>
                   ))}
                 </ul>
               )}
@@ -151,7 +151,7 @@ const moreCounts = new Map<FacetKey, ReturnType<typeof counts>>(MORE.map((k) => 
 
 <p class="list-count" data-findings-count>
   {active
-    ? <><strong>{rows.length}</strong> of {plural(findings.length, "finding")} listed here, newest first. <a href="/findings/" data-show-all>Show all {plural(findings.length, "finding")}</a></>
+    ? <><strong>{num(rows.length)}</strong> of {plural(findings.length, "finding")} listed here, newest first. <a href="/findings/" data-show-all>Show all {plural(findings.length, "finding")}</a></>
     : <><strong>{plural(rows.length, "finding")}</strong>, newest first: every merged finding, and every open finding pull request that passed the submission gate.</>}
 </p>
 {rows.length === 0 ? <p class="empty">No findings match this filter.</p> : (
