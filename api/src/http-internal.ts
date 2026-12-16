@@ -111,7 +111,15 @@ export const api = HttpApi.make("InternalApi").add(HttpApiGroup.make("internal")
   Endpoint.post("credential", "/internal/orchestrator/credential", { headers, payload: runInput, success: credential, error }),
 ));
 
+/**
+ * How long one answer of GET /internal/people serves every caller. It was the API's most requested route (several calls
+ * a second) and projected every contributor each time. The PR gate, its caller, keeps the list for 60 seconds itself.
+ */
+const PEOPLE_CACHE_MS = 5_000;
+
 function makeInternal(ctx: Ctx) {
+  let peopleReply: ReturnType<typeof jsonReply> | undefined;
+  let peopleAt = 0;
   const verify = (c: TaskRequest, raw: string) =>
     verifyHmac(
       ctx,
@@ -197,6 +205,9 @@ function makeInternal(ctx: Ctx) {
     people: Effect.gen(function* () {
       yield* signedQuery;
       return yield* attemptSync(() => {
+        const now = ctx.now().getTime();
+        const age = now - peopleAt;
+        if (peopleReply && age >= 0 && age < PEOPLE_CACHE_MS) return peopleReply;
         const rows = runSqlRead(
           ctx.db,
           Effect.gen(function* () {
@@ -204,7 +215,9 @@ function makeInternal(ctx: Ctx) {
             return yield* sql<PersonRow>`SELECT * FROM people ORDER BY id`;
           }),
         );
-        return checkPeople({ people: rows.map((p) => publicPerson(ctx, p)) });
+        peopleReply = jsonReply(checkPeople({ people: rows.map((p) => publicPerson(ctx, p)) }));
+        peopleAt = now;
+        return peopleReply;
       });
     }),
     designations: Effect.gen(function* () {
@@ -262,7 +275,7 @@ export const layer = (ctx: Ctx) => HttpApiBuilder.layer(api).pipe(
       .handleRaw("involvement", () => finishRequest(Effect.map(service.involvement, jsonReply)))
       .handleRaw("verify", () => finishRequest(Effect.map(service.verify, jsonReply)))
       .handleRaw("heldIds", () => finishRequest(Effect.map(service.heldIds, jsonReply)))
-      .handleRaw("people", () => finishRequest(Effect.map(service.people, jsonReply)))
+      .handleRaw("people", () => finishRequest(service.people))
       .handleRaw("designations", () => finishRequest(Effect.map(service.designations, jsonReply)))
       .handleRaw("reassignable", () => finishRequest(Effect.map(service.reassignable, jsonReply)))
       .handleRaw("credential", () => finishRequest(Effect.map(service.credential, jsonReply)));

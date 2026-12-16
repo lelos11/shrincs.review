@@ -135,4 +135,21 @@ describe("sweepIfStale (next, claim)", () => {
     expect(body.people).toEqual(snap.people);
     expect(body.people.map((p) => p.login)).toEqual(["alice", "bob"]);
   });
+
+  it("GET /internal/people serves one answer for 5 seconds, and checks the signature every time", async () => {
+    const env = makeEnv();
+    await contributor(env, 862, "carol");
+    const logins = async () => {
+      const res = await env.internal("/internal/people", undefined, { method: "GET" });
+      return ((await res.json()) as { people: { login: string }[] }).people.map((p) => p.login);
+    };
+    expect(await logins()).toEqual(["carol"]);
+    await contributor(env, 863, "dave");
+    env.clock.advance(4_000);
+    expect(await logins()).toEqual(["carol"]);
+    expect((await env.req("GET", "/internal/people")).status).toBe(401);
+    expect((await env.internal("/internal/people", undefined, { method: "GET", key: "f".repeat(64) })).status).toBe(401);
+    env.clock.advance(1_001);
+    expect(await logins()).toEqual(["carol", "dave"]);
+  });
 });
